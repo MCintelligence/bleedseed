@@ -66,15 +66,26 @@
   const origGalAdd = galAdd;
   galAdd = async function (kind, canvas, meta = {}) {
     if (kind === 'sticker') stickerPending = true;
+    const before = GAL.items[0];
     const r = await origGalAdd.apply(this, arguments);
     if (kind === 'sticker') {
       stickerMade = true;
       stickerPending = false;
-      buzz(14);
-      if (MODE === 'sticker') { toast('Sticker ready in the editor'); setTimeout(() => A.close(), 450); }
+      // the editor only adds the item to its list once storage accepted it
+      const saved = GAL.items[0] && GAL.items[0] !== before && GAL.items[0].kind === 'sticker';
+      if (saved) buzz(14);
+      if (MODE === 'sticker') {
+        if (saved) { toast('Sticker saved to Brain'); setTimeout(() => A.close(), 450); }
+        else toast('The sticker could not be saved. Please tell the developer.');   // stay open: it's still on the canvas
+      }
     }
     return r;
   };
+
+  /* Coming back to this screen: reload the sticker shelf from storage, so stickers made on another
+     editor screen (Photo → Make sticker) show up straight away. */
+  window.bleedseedResume = function () { if (MODE === 'home' && typeof galLoad === 'function') galLoad(); };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) window.bleedseedResume(); });
 
   /* ---------- picking a vault photo from inside the editor ----------
      The app answers the file chooser by calling bleedseedPick() with an in-app URL (decrypted by the app),

@@ -159,7 +159,11 @@ class EditorPage(act: VaultBase, intent: Intent, private val host: EditorHost? =
     }
 
     override fun onPause() { web?.onPause() }
-    override fun onResume() { web?.onResume() }
+    override fun onResume() {
+        web?.onResume()
+        // stickers made on another editor screen (Photo → Make sticker) land in storage, not in this page's list
+        web?.evaluateJavascript("window.bleedseedResume && bleedseedResume()", null)
+    }
 
     override fun onDestroy() {
         fileCallback?.onReceiveValue(null)
