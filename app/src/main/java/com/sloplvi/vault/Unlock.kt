@@ -95,7 +95,7 @@ class UnlockActivity : VaultBase() {
             }
             return
         }
-        val space = Space.entries.firstOrNull { Store.codeOf(this, it) == code }
+        val space = Store.spaceFor(this, code)
         if (space == null) {
             fails++
             if (fails >= 5) { lockedUntil = System.currentTimeMillis() + 30_000; fails = 0 }

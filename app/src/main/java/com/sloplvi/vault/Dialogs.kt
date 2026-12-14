@@ -168,7 +168,7 @@ fun Activity.changeCode(onDone: () -> Unit) {
         }
         // A code the other vault already uses is refused with a neutral message, so the decoy never hints at the real one.
         val other = if (Session.cur() == Space.REAL) Space.DECOY else Space.REAL
-        if (Store.codeOf(this, other) == code) {
+        if (Store.codeOpens(this, other, code)) {
             toast("That code can't be used. Pick another.")
             return@prompt
         }

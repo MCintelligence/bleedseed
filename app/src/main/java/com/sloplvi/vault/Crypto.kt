@@ -8,7 +8,6 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
-import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -25,10 +24,11 @@ import javax.crypto.spec.SecretKeySpec
  *
  * Envelope scheme: a hardware-backed AES key in the Android Keystore (never leaves secure hardware)
  * wraps a random 256-bit data key (the DEK). The DEK does the file work:
- *   - media (photos, videos): AES-CTR, so a video can still be seeked without decrypting the whole file
+ *   - media (photos, videos), from 3.7: chunked AES-GCM (ChunkedGcm.kt): seekable and tamper-evident
+ *   - media written before 3.7: AES-CTR (still read; seekable but not tamper-evident)
  *   - notes: AES-GCM, which also authenticates the text
  *
- * File layout: [ "BSE" ][ version=1 ][ mode: C=CTR, G=GCM ][ IV ][ ciphertext ].
+ * File layout v1: [ "BSE" ][ 1 ][ mode: C=CTR, G=GCM ][ IV ][ ciphertext ].  v2: see ChunkedGcm.
  * A file that doesn't start with the magic is treated as plaintext, so anything saved by an
  * earlier build still opens; everything written from now on is encrypted.
  */
@@ -75,7 +75,8 @@ object Crypto {
             val iv = blob.copyOfRange(0, GCM_IV)
             val c = Cipher.getInstance("AES/GCM/NoPadding")
             c.init(Cipher.DECRYPT_MODE, m, GCMParameterSpec(GCM_TAG, iv))
-            SecretKeySpec(c.doFinal(blob.copyOfRange(GCM_IV, blob.size)), "AES")
+            val raw = c.doFinal(blob, GCM_IV, blob.size - GCM_IV)
+            try { SecretKeySpec(raw, "AES") } finally { java.util.Arrays.fill(raw, 0) }   // the spec keeps its own copy
         } else {
             val raw = ByteArray(32).also { rng.nextBytes(it) }
             // The Keystore must choose the IV itself (it rejects caller-supplied IVs for encryption)
@@ -85,9 +86,9 @@ object Crypto {
             check(iv.size == GCM_IV) { "unexpected IV length ${iv.size}" }
             val wrapped = c.doFinal(raw)
             val tmp = File(dekFile.parentFile, ".dek.tmp")
-            tmp.writeBytes(iv + wrapped)
-            tmp.renameTo(dekFile)
-            SecretKeySpec(raw, "AES")
+            java.io.FileOutputStream(tmp).use { it.write(iv); it.write(wrapped); it.flush(); it.fd.sync() }   // on disk before it's used
+            if (!tmp.renameTo(dekFile)) { tmp.delete(); java.util.Arrays.fill(raw, 0); throw java.io.IOException("could not save the vault key") }
+            try { SecretKeySpec(raw, "AES") } finally { java.util.Arrays.fill(raw, 0) }
         }
         dek = key
         return key
@@ -109,6 +110,9 @@ object Crypto {
     }
 
     private fun key(): SecretKey = dek ?: appCtx?.let { init(it) } ?: throw IllegalStateException("Crypto not started")
+
+    /** Forgets the unwrapped data key when the vault locks; it is unwrapped again when next needed. */
+    @Synchronized fun lock() { dek = null }
 
     /** Encrypts any plaintext files left by an earlier build, so nothing stays unencrypted at rest. */
     fun migrate(ctx: Context) {
@@ -141,7 +145,7 @@ object Crypto {
         FileInputStream(file).use { input ->
             val h = ByteArray(HEADER)
             if (input.read(h) < HEADER) return null
-            if (!(h[0] == MAGIC[0] && h[1] == MAGIC[1] && h[2] == MAGIC[2])) null else h
+            if (!(h[0] == MAGIC[0] && h[1] == MAGIC[1] && h[2] == MAGIC[2])) null else h   // h[3] version, h[4] mode
         }
     }.getOrNull()
 
@@ -153,20 +157,19 @@ object Crypto {
         return when (h[4]) {
             MODE_CTR -> file.length() - CTR_HEADER
             MODE_GCM -> file.length() - HEADER - GCM_IV - GCM_TAG / 8
+            ChunkedGcm.MODE -> runCatching { ChunkedGcm.plainSize(file) }.getOrDefault(0L)
             else -> file.length()
         }
     }
 
     // ---------- media: AES-CTR ----------
 
-    /** Encrypts [input] into [out] as a CTR-mode vault file. */
+    /** Encrypts [input] into [out] as a v2 (chunked AES-GCM) vault file, synced to disk. */
     fun encryptTo(out: File, input: InputStream) {
-        val iv = ByteArray(CTR_IV).also { rng.nextBytes(it) }
-        val c = Cipher.getInstance("AES/CTR/NoPadding")
-        c.init(Cipher.ENCRYPT_MODE, key(), IvParameterSpec(iv))
-        out.outputStream().use { fos ->
-            fos.write(MAGIC); fos.write(VERSION.toInt()); fos.write(MODE_CTR.toInt()); fos.write(iv)
-            CipherOut(fos, c).use { input.copyTo(it) }
+        java.io.FileOutputStream(out).use { fos ->
+            val b = java.io.BufferedOutputStream(fos, 256 * 1024)
+            ChunkedGcm.write(b, input, key(), rng)
+            b.flush(); fos.fd.sync()
         }
     }
 
@@ -185,6 +188,7 @@ object Crypto {
                 CipherInputStream(raf, c)
             }
             MODE_GCM -> ByteArrayInputStream(gcmDecrypt(file)).also { raf.close() }
+            ChunkedGcm.MODE -> { raf.close(); ChunkedGcm.Stream(file, key()) }
             else -> { raf.close(); FileInputStream(file) }
         }
     }
@@ -194,6 +198,7 @@ object Crypto {
     /** Random-access decrypted view of a media file, for MediaPlayer/MediaMetadataRetriever. */
     fun dataSource(file: File): MediaDataSource {
         val h = header(file)
+        if (h != null && h[4] == ChunkedGcm.MODE) return GcmDataSource(ChunkedGcm.Reader(file, key()))
         if (h == null || h[4] != MODE_CTR) return PlainDataSource(file)
         val iv = ByteArray(CTR_IV)
         RandomAccessFile(file, "r").use { it.seek(HEADER.toLong()); it.readFully(iv) }
@@ -208,14 +213,19 @@ object Crypto {
         c.init(Cipher.ENCRYPT_MODE, key(), GCMParameterSpec(GCM_TAG, iv))
         val body = c.doFinal(text.toByteArray(Charsets.UTF_8))
         val tmp = File(file.parentFile, ".${file.name}.tmp")
-        tmp.outputStream().use { it.write(MAGIC); it.write(VERSION.toInt()); it.write(MODE_GCM.toInt()); it.write(iv); it.write(body) }
-        if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
+        java.io.FileOutputStream(tmp).use { it.write(MAGIC); it.write(VERSION.toInt()); it.write(MODE_GCM.toInt()); it.write(iv); it.write(body); it.flush(); it.fd.sync() }
+        if (!tmp.renameTo(file)) { tmp.delete(); throw java.io.IOException("could not save ${file.name}") }   // rename replaces the old note atomically
     }
 
-    fun decryptText(file: File): String = runCatching {
+    /** Best effort, for lists and search: a note that can't be read shows as empty. Never save based on this. */
+    fun decryptText(file: File): String = runCatching { decryptTextOrThrow(file) }.getOrDefault("")
+
+    /** For the note editor: throws instead of returning "", so a read failure can never be saved over the note. */
+    fun decryptTextOrThrow(file: File): String {
+        if (!file.exists()) return ""
         val h = header(file) ?: return file.readText()
-        if (h[4] == MODE_GCM) String(gcmDecrypt(file), Charsets.UTF_8) else decryptBytes(file).toString(Charsets.UTF_8)
-    }.getOrDefault("")
+        return if (h[4] == MODE_GCM) String(gcmDecrypt(file), Charsets.UTF_8) else decryptBytes(file).toString(Charsets.UTF_8)
+    }
 
     private fun gcmDecrypt(file: File): ByteArray {
         val all = file.readBytes()
@@ -236,15 +246,11 @@ object Crypto {
         }
     }
 
-    /** OutputStream that pushes everything through a Cipher; flush/close finishes nothing (CTR needs no final). */
-    private class CipherOut(val sink: OutputStream, val cipher: Cipher) : OutputStream() {
-        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
-        override fun write(b: ByteArray, off: Int, len: Int) {
-            cipher.update(b, off, len)?.let { sink.write(it) }
-        }
-        override fun close() {
-            runCatching { cipher.doFinal() }.getOrNull()?.let { if (it.isNotEmpty()) sink.write(it) }
-        }
+    private class GcmDataSource(private val r: ChunkedGcm.Reader) : MediaDataSource() {
+        override fun getSize() = r.size
+        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int =
+            try { r.readAt(position, buffer, offset, size) } catch (e: java.security.GeneralSecurityException) { throw java.io.IOException("file was altered or damaged", e) }
+        override fun close() = r.close()
     }
 
     private class PlainDataSource(file: File) : MediaDataSource() {
@@ -267,7 +273,8 @@ object Crypto {
         private val plainLen = raf.length() - headerLen
         private val cipher = Cipher.getInstance("AES/CTR/NoPadding")
         private var winStart = -1L
-        private var win = ByteArray(0)
+        private val win = ByteArray(WINDOW)          // both buffers reused: no garbage while scrubbing a video
+        private var winLen = 0
         private val raw = ByteArray(WINDOW)
 
         override fun getSize() = plainLen
@@ -275,9 +282,9 @@ object Crypto {
         @Synchronized
         override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
             if (position >= plainLen || size <= 0) return if (size == 0) 0 else -1
-            if (winStart < 0 || position < winStart || position >= winStart + win.size) fill(position)
+            if (winStart < 0 || position < winStart || position >= winStart + winLen) fill(position)
             val inWin = (position - winStart).toInt()
-            val n = minOf(size, win.size - inWin)
+            val n = minOf(size, winLen - inWin)
             if (n <= 0) return -1
             System.arraycopy(win, inWin, buffer, offset, n)
             return n
@@ -294,7 +301,7 @@ object Crypto {
                 got += r
             }
             cipher.init(Cipher.DECRYPT_MODE, k, IvParameterSpec(ctrCounter(iv, start / 16)))
-            win = cipher.doFinal(raw, 0, got)
+            winLen = cipher.doFinal(raw, 0, got, win, 0)
             winStart = start
         }
 

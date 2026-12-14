@@ -123,7 +123,9 @@ class NoteActivity : VaultBase(), MdActions {
         col.addView(editPane, LinearLayout.LayoutParams(-1, 0, 1f))
         setScreen(col)
 
-        setEditing(intent.getBooleanExtra(EXTRA_EDIT, false) || note.read().isBlank())
+        val start = body()
+        if (unreadable) toast("This note couldn't be decrypted, so it's read-only to keep it safe")
+        setEditing(!unreadable && (intent.getBooleanExtra(EXTRA_EDIT, false) || start.isBlank()))
         if (isNew) {
             titleEdit.requestFocus()
             titleEdit.selectAll()
@@ -199,11 +201,16 @@ class NoteActivity : VaultBase(), MdActions {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (editing) { saveBody(); applyTitle() }
-        if (isNew && note.file.exists() && note.read().isBlank() && note.title.startsWith("Untitled")) note.file.delete()
+        if (isNew && !unreadable && note.file.exists() && body().isBlank() && !unreadable && note.title.startsWith("Untitled")) note.file.delete()
         @Suppress("DEPRECATION") super.onBackPressed()
     }
 
+    /** The note's text; marks the note unreadable (and returns "") if it can't be decrypted. */
+    private var unreadable = false
+    private fun body(): String = try { note.readStrict() } catch (t: Throwable) { unreadable = true; "" }
+
     private fun setEditing(on: Boolean) {
+        if (on && unreadable) { toast("This note couldn't be decrypted, so it can't be edited"); return }
         if (editing && !on) { saveBody(); applyTitle() }
         editing = on
         readScroll.visibility = if (on) View.GONE else View.VISIBLE
@@ -214,7 +221,7 @@ class NoteActivity : VaultBase(), MdActions {
             titles = Store.listNotes(this).map { it.title }
             titleEdit.setText(note.title)
             selfEdit = true
-            bodyEdit.setText(note.read())
+            bodyEdit.setText(body())
             selfEdit = false
             Markdown.styleLive(this, bodyEdit.text)
             bar.titleView.text = ""
@@ -231,7 +238,9 @@ class NoteActivity : VaultBase(), MdActions {
     private fun saveBody() {
         if (!editing) return
         val t = bodyEdit.text.toString()
-        if (t != note.read()) note.write(t)
+        val saved = body()
+        if (unreadable) return                           // never overwrite a note we couldn't read
+        if (t != saved) note.write(t)
     }
 
     private fun applyTitle() {
@@ -305,7 +314,9 @@ class NoteActivity : VaultBase(), MdActions {
     override fun openDoc(doc: DocFile) = com.sloplvi.vault.openDoc(this, doc)
 
     override fun toggleTask(line: Int, done: Boolean) {
-        val lines = note.read().lines().toMutableList()
+        val cur = body()
+        if (unreadable) return
+        val lines = cur.lines().toMutableList()
         if (line !in lines.indices) return
         lines[line] = Regex("\\[( |x|X)\\]").replaceFirst(lines[line], if (done) "[x]" else "[ ]")
         note.write(lines.joinToString("\n"))

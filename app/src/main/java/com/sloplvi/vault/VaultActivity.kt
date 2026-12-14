@@ -186,7 +186,7 @@ class VaultActivity : VaultBase(), EditorHost {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
         onTreePicked(requestCode, resultCode, data)
         if (requestCode == REQ_OVERLAY) {
-            toast(if (Overlay.allowed(this)) "Done. Lock BleedSeed and dial *#*#${Store.codeOf(this, Space.REAL)}#*#* to test it" else "Without it, the dialer code can't open BleedSeed")
+            toast(if (Overlay.allowed(this)) "Done. Lock BleedSeed and dial *#*#your code#*#* to test it" else "Without it, the dialer code can't open BleedSeed")
             refresh()
         }
         pages.forEachIndexed { i, p -> if (built[i]) p.onActivityResult(requestCode, resultCode, data) }
@@ -213,16 +213,16 @@ class VaultActivity : VaultBase(), EditorHost {
         fun row(id: String, title: String, value: String) = rows.put(JSONObject().put("id", id).put("title", title).put("value", value))
         row("icon", "Launcher icon", if (Store.iconHidden(this)) "Hidden · tap to show"
             else if (Overlay.canHideIcon(this)) "Visible · tap to hide" else "Visible · test the dialer code first")
-        row("code", "Code", "${Store.code(this)} · on the lock screen, or dial *#*#${Store.code(this)}#*#* · tap to change")
+        row("code", "Code", "•••• · on the lock screen, or dial *#*#code#*#* · tap to change")
         row("dial", "Dialer code", if (Overlay.allowed(this))
-            (if (Store.codeVerified(this, Space.REAL)) "Working · dial *#*#${Store.code(this)}#*#*" else "Allowed · not tested yet")
+            (if (Store.codeVerified(this, Space.REAL)) "Working · dial *#*#your code#*#*" else "Allowed · not tested yet")
             else "Off · tap to allow")
         row("import", "Auto-import folder", AutoImport.folderLabel(this)?.let {
             if (Store.folderPublic(this)) "$it · Public album" else "$it · encrypting new files"
         } ?: "Off · tap to set up")
         // the decoy is managed only from the real vault; inside the decoy this row doesn't exist
         if (Session.cur() == Space.REAL)
-            row("decoy", "Decoy vault", Store.codeOf(this, Space.DECOY)?.let { "Code $it" } ?: "Off · tap to set up")
+            row("decoy", "Decoy vault", if (Store.decoyOn(this)) "On · its own code" else "Off · tap to set up")
         return rows.toString()
     }
 
@@ -275,7 +275,7 @@ class VaultActivity : VaultBase(), EditorHost {
         if (!hidden && !Overlay.canHideIcon(this)) {
             confirm(
                 "Test the dialer code first",
-                "With the icon hidden, the way in is dialing *#*#${Store.codeOf(this, Space.REAL)}#*#*. " +
+                "With the icon hidden, the way in is dialing *#*#your code#*#*. " +
                     "Allow Dialer code in settings, lock BleedSeed, then open your phone app and dial it. " +
                     "Once BleedSeed opens that way, you can hide the icon.",
                 "OK",
@@ -292,7 +292,7 @@ class VaultActivity : VaultBase(), EditorHost {
     /** Newer Android only lets BleedSeed open itself when the code is dialed if it may "Display over other apps". */
     private fun configureDialer() {
         if (Overlay.allowed(this)) {
-            toast("Lock BleedSeed and dial *#*#${Store.codeOf(this, Space.REAL)}#*#* to test it")
+            toast("Lock BleedSeed and dial *#*#your code#*#* to test it")
             return
         }
         confirm(
@@ -335,7 +335,7 @@ class VaultActivity : VaultBase(), EditorHost {
         val code = raw.trim()
         when {
             !Regex("\\d{3,12}").matches(code) -> toast("Use 3 to 12 digits")
-            code == Store.codeOf(this, Space.REAL) -> toast("Use a different code from this vault's")
+            Store.codeOpens(this, Space.REAL, code) -> toast("Use a different code from this vault's")
             else -> {
                 Store.setCode(this, code, Space.DECOY)
                 toast("Type $code on the lock screen to open the decoy and fill it")

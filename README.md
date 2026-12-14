@@ -1,7 +1,19 @@
 # BleedSeed
 
 Private Android vault (photos, videos, notes) with Seedling's photo editor built in. App id `com.sloplvi.bleedseed2`,
-current version 3.6. The companion **BleedSeed Rescue** app is in [`rescue/`](rescue/).
+current version 3.7. The companion **BleedSeed Rescue** app is in [`rescue/`](rescue/).
+
+## 3.7: security review fixes
+- **New media is encrypted with chunked AES-256-GCM** (`ChunkedGcm.kt`): still seekable, and now any change,
+  reordering or truncation of a file is detected. Media saved before 3.7 (AES-CTR) still opens; it is not rewritten.
+  Tested on the JVM in `ChunkedGcmTest` (every size around chunk edges, random seeks, bit flips, cut-offs, swaps).
+- **Vault codes are no longer stored as typed**: salted PBKDF2-HMAC-SHA256 hashes. Older plain-text codes are
+  hashed and deleted automatically. Settings can change a code but no longer show it.
+- **Notes can't be wiped by a failed decrypt**: an unreadable note opens read-only instead of as an empty note.
+- Fixed: deleting an album could overwrite or lose items whose names clashed in Unsorted; an interrupted import
+  could leave a half-written item; the vault key file wasn't synced before use.
+- The unwrapped data key is dropped from memory when the vault locks. Erasing the decoy also clears its editor storage.
+- Editor WebView: no content:// access, no web cache, haptics capped. The non-SIMD AI runtime (9 MB) was removed.
 
 ## 3.3 – 3.6: editor brush
 - The brush shows the other layers in place while painting (layers on top see-through); the eye button shows the layer alone.
@@ -31,12 +43,14 @@ background. The fix is one permission, "Display over other apps" (`Overlay.kt`, 
 - **Hiding the icon** is only allowed after the dialer code has actually opened BleedSeed on this phone.
 - **Media → ⋮ → Import a folder**: imports a whole folder; subfolders become albums, notes and files go to Story.
 - The installed build stays debuggable on purpose, so BleedSeed Rescue can bring the icon back if needed.
+  **Known weakness:** with USB debugging on and the phone unlocked, a computer can read the app's files and memory.
 
 # BleedSeed
 
-A hidden Android vault by **SlopLVI**. Dial `*#*#code#*#*` to open it. Photos, videos and Obsidian-style notes, plus a built-in photo editor and sticker maker.
+A hidden Android vault by **SlopLVI**. Open it from its icon (a keypad) or by dialing `*#*#code#*#*`. Photos, videos and Obsidian-style notes, plus a built-in photo editor and sticker maker.
 
-- **No permissions.** No internet, no storage, no camera, microphone, location or overlay access.
+- **One permission:** "Display over other apps", only so the dialer code can open BleedSeed on Android 17 QPR2+.
+  No internet, no storage, no camera, microphone or location.
 - **Decoy vault.** A second code opens a separate vault with its own photos, videos, notes, albums and settings. Once a decoy exists, the launcher's setup screen behaves as the decoy.
 - **Gallery modelled on Fossify Gallery** (written from scratch, no Fossify code): albums hold photos and videos together and show as cover tiles or a list, with sort, filter (images / videos / GIFs), search, pinning, custom covers and a "show all media" view. Inside an album: grid or list, group by day / month / type / extension, drag to select, move, copy, rename, **batch rename** (add to start or end, or name + number), favourites, rotate, export, properties with EXIF, and a 30-day recycle bin. Special albums: Unsorted, Public, Favourites, Recycle bin.
 - **Viewer**: photos and videos in one swipeable pager, deep zoom (only the visible part decoded at full detail), animated GIFs, swipe down to close, slideshow; videos get their own controls, double-tap to skip, brightness and volume swipes, playback speed and loop.
@@ -45,14 +59,16 @@ A hidden Android vault by **SlopLVI**. Dial `*#*#code#*#*` to open it. Photos, v
 - The app is labelled **BleedSeed** everywhere, including the phone's app list and Settings.
 - Screenshots and the Recents preview are blocked. The vault locks as soon as you leave it.
 - Files live in the app's private storage. App backups are off.
-- App id `com.sloplvi.bleedseed`, Android 10+ (minSdk 29), targets Android 16.
+- App id `com.sloplvi.bleedseed2` (2.0 was `com.sloplvi.bleedseed`), Android 10+ (minSdk 29), targets Android 16.
 
 ## Encryption
 
 Photos, videos and notes are encrypted on disk. Envelope scheme:
 
 - A 256-bit AES key in the **Android Keystore** (hardware-backed where available, non-exportable) wraps a random data key. The wrapped data key lives in `vault/.dek`.
-- **Media** (photos, videos): AES-CTR, so a video can still be seeked. **Notes**: AES-GCM (authenticated).
+- **Media** (photos, videos): chunked AES-256-GCM in 64 KB chunks (from 3.7; seekable and tamper-evident). Media from
+  before 3.7 uses AES-CTR and is still read. **Notes**: AES-GCM (authenticated). Vault codes: PBKDF2 hashes only.
+- The data key is protected by the Keystore alone, not by your code: anything running as BleedSeed can unwrap it.
 - Nothing is ever decrypted to disk. Thumbnails are decoded in memory; video plays through a decrypting `MediaDataSource`; Share and the editor's picker stream decrypted bytes through an in-memory pipe (`VaultContentProvider`); Export writes plaintext only to the destination the user chose.
 - Files from an older build (no header) are read as plaintext and re-encrypted on next launch (`Crypto.migrate`).
 
@@ -66,7 +82,8 @@ The editor is the Seedling web app, bundled into the vault and restyled:
 - no splash screen and no Seedling name
 - only the light **Fast** AI model (U²-Net-p, 4.6 MB)
 
-It opens from **Photos → wand icon**, or from any photo with **Edit** or **Make sticker**. Edited photos are saved (encrypted) into the vault's Photos, never the phone's gallery. **Stickers stay in the editor's own shelf** (its WebView storage) — usable while editing, but not shown in the photo vault. It runs in a WebView that can only load files from inside the app.
+It opens from **Photos → wand icon**, or from any photo with **Edit** or **Make sticker**. Edited photos are saved (encrypted) into the vault's Photos, never the phone's gallery. **Stickers stay in the editor's own shelf** (its WebView storage) — usable while editing, but not shown in the photo vault.
+**Known weakness:** that shelf is not encrypted by BleedSeed (only by the phone's own storage encryption). It runs in a WebView that can only load files from inside the app.
 
 To pull in a newer Seedling, run this, then rebuild:
 

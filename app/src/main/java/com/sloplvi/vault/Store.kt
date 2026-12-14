@@ -33,7 +33,10 @@ data class MediaItem(val type: MediaType, val file: File, val pub: AutoImport.Pu
 
 data class NoteFile(val file: File) {
     val title: String get() = file.nameWithoutExtension
+    /** Best effort (lists, search): an unreadable note reads as "". */
     fun read(): String = Crypto.decryptText(file)
+    /** For editing: throws if the note can't be decrypted, so a failed read is never saved over it. */
+    fun readStrict(): String = Crypto.decryptTextOrThrow(file)
     fun write(text: String) = Crypto.encryptText(file, text)
 }
 
@@ -102,26 +105,71 @@ object Store {
 
     // ---------- settings (per vault) ----------
 
-    /** The code that opens [s], or null if that vault isn't set up (decoy off). */
-    fun codeOf(ctx: Context, s: Space): String? =
-        if (s == Space.REAL) prefs(ctx).getString("code", DEFAULT_CODE) else prefs(ctx).getString("code_b", null)
+    // ---------- codes ----------
+    // Codes are never stored as typed: only a salted PBKDF2-HMAC-SHA256 hash, so reading the app's settings file
+    // doesn't reveal them. Codes saved as plain text by earlier versions are hashed (and the plain copy removed)
+    // the first time they're needed. The trade-off: settings can't show the code any more, only change it.
+    private const val PBKDF2_ROUNDS = 120_000
+    private val rng = java.security.SecureRandom()
 
-    fun code(ctx: Context): String = codeOf(ctx, Session.cur()) ?: DEFAULT_CODE
-    fun setCode(ctx: Context, code: String, s: Space = Session.cur()) =
-        prefs(ctx).edit().putString("code${s.key}", code).apply()
+    private fun pbkdf2(code: String, salt: ByteArray): ByteArray {
+        val spec = javax.crypto.spec.PBEKeySpec(code.toCharArray(), salt, PBKDF2_ROUNDS, 256)
+        return try { javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded } finally { spec.clearPassword() }
+    }
+
+    private fun hashOf(code: String): String {
+        val salt = ByteArray(16).also { rng.nextBytes(it) }
+        return android.util.Base64.encodeToString(salt + pbkdf2(code, salt), android.util.Base64.NO_WRAP)
+    }
+
+    /** Hashes any code an earlier version stored as plain text, then deletes the plain copy. */
+    @Synchronized
+    fun migrateCodes(ctx: Context) {
+        val p = prefs(ctx)
+        for (s in Space.entries) {
+            val plain = p.getString("code${s.key}", null) ?: continue
+            if (!p.contains("code_h${s.key}")) p.edit().putString("code_h${s.key}", hashOf(plain)).commit()
+            p.edit().remove("code${s.key}").commit()
+        }
+    }
+
+    private fun matches(ctx: Context, s: Space, code: String): Boolean {
+        val stored = prefs(ctx).getString("code_h${s.key}", null)
+            ?: return s == Space.REAL && !hasCode(ctx) && code == DEFAULT_CODE      // fresh install, before a code is chosen
+        val raw = runCatching { android.util.Base64.decode(stored, android.util.Base64.NO_WRAP) }.getOrNull() ?: return false
+        if (raw.size != 48) return false
+        return java.security.MessageDigest.isEqual(raw.copyOfRange(16, 48), pbkdf2(code, raw.copyOfRange(0, 16)))
+    }
+
+    /** Whether [code] opens vault [s]. */
+    fun codeOpens(ctx: Context, s: Space, code: String): Boolean { migrateCodes(ctx); return (s == Space.REAL || decoyOn(ctx)) && matches(ctx, s, code) }
+
+    /** Which vault [code] opens, or null. Checks both, so the time taken doesn't hint whether a decoy exists. */
+    fun spaceFor(ctx: Context, code: String): Space? {
+        migrateCodes(ctx)
+        val real = matches(ctx, Space.REAL, code)
+        val decoy = matches(ctx, Space.DECOY, code) && decoyOn(ctx)
+        return if (real) Space.REAL else if (decoy) Space.DECOY else null
+    }
+
+    fun setCode(ctx: Context, code: String, s: Space = Session.cur()) {
+        prefs(ctx).edit().putString("code_h${s.key}", hashOf(code)).remove("code${s.key}").commit()
+    }
 
     /** Whether a code has been chosen yet (a fresh install asks for one on the lock screen). */
-    fun hasCode(ctx: Context) = prefs(ctx).contains("code")
+    fun hasCode(ctx: Context) = prefs(ctx).let { it.contains("code_h") || it.contains("code") }
 
-    fun decoyOn(ctx: Context) = codeOf(ctx, Space.DECOY) != null
+    fun decoyOn(ctx: Context) = prefs(ctx).let { it.contains("code_h_b") || it.contains("code_b") }
 
     /** Turns the decoy off. Its files stay where they are unless [erase] is set. */
     fun clearDecoy(ctx: Context, erase: Boolean) {
-        prefs(ctx).edit().remove("code_b").remove("code_verified_b").apply()
+        prefs(ctx).edit().remove("code_b").remove("code_h_b").remove("code_verified_b").commit()
         if (erase) {
             File(ctx.filesDir, Space.DECOY.root).deleteRecursively()
             File(ctx.filesDir, Space.DECOY.notes).deleteRecursively()
             File(ctx.cacheDir, "t").deleteRecursively()       // encrypted thumbnails; they regenerate
+            // the decoy editor's own storage (sticker shelf, settings) lives under its own web origin
+            runCatching { android.webkit.WebStorage.getInstance().deleteOrigin("https://b.appassets.androidplatform.net") }
         }
     }
 
@@ -209,10 +257,17 @@ object Store {
     }
 
     /** Deletes the album folder; its photos or videos stay in the vault, in Unsorted. */
+    /** Removes an album; its items go back to Unsorted (renamed if the name is taken). Keeps the folder if any can't move. */
     fun deleteAlbum(ctx: Context, type: MediaType, name: String) {
-        val d = File(dir(ctx, type), name)
-        mediaFiles(d).forEach { it.renameTo(File(dir(ctx, type), it.name)) }
-        d.deleteRecursively()
+        val root = dir(ctx, type)
+        val d = File(root, name)
+        var allMoved = true
+        for (f in mediaFiles(d)) {
+            var target = File(root, f.name)
+            if (target.exists()) target = File(root, newName(f.extension.ifEmpty { "bin" }))   // rename would overwrite it
+            if (!f.renameTo(target)) allMoved = false
+        }
+        if (allMoved) d.deleteRecursively()
     }
 
     /**
@@ -271,8 +326,8 @@ object Store {
             else -> fallbackType
         }
         val out = File(dir(ctx, type, s), newName(extFor(displayName(ctx, uri), mime)))
-        cr.openInputStream(uri)!!.use { input -> Crypto.encryptTo(out, input) }
-        lastModifiedOf(ctx, uri)?.let { out.setLastModified(it) }
+        // via a temp file, so an interrupted import never leaves a half-written item in the vault
+        cr.openInputStream(uri)!!.use { input -> writeEncrypted(out, input, lastModifiedOf(ctx, uri) ?: 0L) }
         MediaItem(type, out)
     }.getOrNull()
 

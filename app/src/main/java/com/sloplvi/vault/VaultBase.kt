@@ -29,6 +29,7 @@ open class VaultBase : Activity() {
         fun lockAll() {
             open.toList().forEach { it.finish() }
             Session.space = null
+            Crypto.lock()
             Thumbs.clearMemory()
             Lib.clearMemory()
             AlbumsActivity.forget()
@@ -106,7 +107,7 @@ open class VaultBase : Activity() {
 class SecretCodeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val dialed = intent.data?.host ?: return
-        val space = Space.entries.firstOrNull { Store.codeOf(context, it) == dialed } ?: return
+        val space = Store.spaceFor(context, dialed) ?: return
         open(context, space)
     }
 

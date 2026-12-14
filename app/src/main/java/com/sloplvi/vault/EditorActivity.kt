@@ -72,7 +72,8 @@ class EditorPage(act: VaultBase, intent: Intent, private val host: EditorHost? =
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true          // the editor's settings and sticker shelf
             settings.allowFileAccess = false
-            settings.allowContentAccess = true         // only for photos picked from the vault
+            settings.allowContentAccess = false        // vault photos arrive over the in-app URL, never content://
+            settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE   // nothing from the editor kept in the web cache
             settings.mediaPlaybackRequiresUserGesture = true
             settings.setSupportZoom(false)
             settings.textZoom = 100
@@ -162,7 +163,7 @@ class EditorPage(act: VaultBase, intent: Intent, private val host: EditorHost? =
 
     override fun onDestroy() {
         fileCallback?.onReceiveValue(null)
-        web?.let { it.stopLoading(); it.destroy() }
+        web?.let { it.handler?.removeCallbacksAndMessages(null); it.stopLoading(); it.clearCache(true); it.destroy() }   // pending haptics too
         web = null
     }
 
@@ -205,12 +206,12 @@ class EditorPage(act: VaultBase, intent: Intent, private val host: EditorHost? =
             val w = web ?: return
             val arr = runCatching { JSONArray(patternJson) }.getOrNull() ?: return
             var t = 0L
-            for (i in 0 until arr.length()) {
+            for (i in 0 until minOf(arr.length(), 16)) {      // a pattern is a few ticks; cap what the page can queue
                 val ms = arr.optLong(i).coerceIn(0, 400)
                 if (i % 2 == 0) {
                     val strong = ms > 20
                     w.postDelayed({
-                        w.performHapticFeedback(if (strong) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK)
+                        if (web === w) w.performHapticFeedback(if (strong) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK)
                     }, t)
                 }
                 t += ms

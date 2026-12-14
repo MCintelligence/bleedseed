@@ -25,8 +25,8 @@ android {
         applicationId = "com.sloplvi.bleedseed2"
         minSdk = 29
         targetSdk = 36
-        versionCode = 26
-        versionName = "3.6"
+        versionCode = 27
+        versionName = "3.7"
     }
 
     signingConfigs {
@@ -70,7 +70,7 @@ android {
             }
         }
     }
-    packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+    packaging { resources { excludes += listOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin", "kotlin-tooling-metadata.json") } }
 }
 
 dependencies {
