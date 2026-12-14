@@ -19,6 +19,19 @@ import android.widget.Toast
  */
 open class VaultBase : Activity() {
     companion object {
+        /** How long the vault stays open while the user is in a picker or share sheet we opened. */
+        private const val EXTERNAL_GRACE_MS = 5 * 60_000L
+        private val main = android.os.Handler(android.os.Looper.getMainLooper())
+        private val externalTimeout = Runnable { if (!foreground) lockAll() }
+        private var screenOffWatched = false
+        /** Turning the screen off always locks, even mid-picker. */
+        private fun watchScreenOff(ctx: Context) {
+            if (screenOffWatched) return
+            screenOffWatched = true
+            val r = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { lockAll() } }
+            ctx.applicationContext.registerReceiver(r, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED)
+        }
+
         var externalFlow = false
         private var started = 0
         /** Some BleedSeed screen is on screen right now. */
@@ -27,6 +40,8 @@ open class VaultBase : Activity() {
 
         /** Closes every vault screen and forgets which vault was open, plus anything held in memory. */
         fun lockAll() {
+            main.removeCallbacks(externalTimeout)
+            externalFlow = false
             open.toList().forEach { it.finish() }
             Session.space = null
             Crypto.lock()
@@ -43,6 +58,7 @@ open class VaultBase : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         C.sync(this)
         Crypto.attach(this)
+        watchScreenOff(this)
         super.onCreate(savedInstanceState)
         // If Android rebuilt this screen after killing the app, no vault is open any more: stay locked.
         if (needsVault && Session.space == null) { finish(); return }
@@ -61,14 +77,18 @@ open class VaultBase : Activity() {
 
     override fun onStart() {
         super.onStart()
+        main.removeCallbacks(externalTimeout)
         started++
         externalFlow = false
     }
 
     override fun onStop() {
         super.onStop()
-        started--
-        if (started > 0 || externalFlow || isChangingConfigurations) return
+        started = (started - 1).coerceAtLeast(0)
+        if (started > 0 || isChangingConfigurations) return
+        // In a picker or share sheet we opened: stay open, but only for a while. If the user wanders off
+        // to other apps instead of coming back, the vault still locks.
+        if (externalFlow) { main.removeCallbacks(externalTimeout); main.postDelayed(externalTimeout, EXTERNAL_GRACE_MS); return }
         lockAll()
     }
 
@@ -107,8 +127,17 @@ open class VaultBase : Activity() {
 class SecretCodeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val dialed = intent.data?.host ?: return
-        val space = Store.spaceFor(context, dialed) ?: return
-        open(context, space)
+        // Any app can send this message, so it obeys the same wrong-code lockout as the keypad.
+        if (!Regex("\\d{3,12}").matches(dialed) || Lockout.remainingMs(context) > 0) return
+        val done = goAsync()
+        val app = context.applicationContext
+        Thread {
+            try {
+                val space = Store.spaceFor(app, dialed)
+                if (space == null) Lockout.failed(app) else Lockout.succeeded(app)
+                if (space != null) android.os.Handler(android.os.Looper.getMainLooper()).post { open(app, space) }   // screens: main thread only
+            } finally { done.finish() }
+        }.start()
     }
 
     companion object {

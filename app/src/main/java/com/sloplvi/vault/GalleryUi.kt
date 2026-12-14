@@ -115,7 +115,7 @@ fun Activity.pickAlbum(title: String, s: Space, exclude: String?, onPick: (Strin
 fun Activity.batchRenameSheet(items: List<MediaItem>, onDone: (Lib.BatchMode, String) -> Unit) {
     val sheet = Sheet(this, "Rename ${items.size} items")
     val modes = Lib.BatchMode.entries
-    val input = EditText(this).apply {
+    val input = EditText(this).noLearning().apply {
         setTextColor(C.TEXT); setHintTextColor(C.TEXT2)
         typeface = F.body(context); textSize = 16f
         background = card(C.SURFACE, 12, line = true)

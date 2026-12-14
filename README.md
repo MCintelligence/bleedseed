@@ -1,7 +1,20 @@
 # BleedSeed
 
 Private Android vault (photos, videos, notes) with Seedling's photo editor built in. App id `com.sloplvi.bleedseed2`,
-current version 3.7. The companion **BleedSeed Rescue** app is in [`rescue/`](rescue/).
+current version 3.8. The companion **BleedSeed Rescue** app is in [`rescue/`](rescue/).
+
+## 3.8: second review round
+- **Wrong-code lockout** shared by the keypad and the dialer code and kept on disk (`Lockout.kt`, unit-tested):
+  5 wrong codes lock entry for 30 s, doubling up to 8 min. Survives closing the app and clock changes. The dialer
+  code obeys it too, because any app can send BleedSeed fake dialer-code messages.
+- Codes are checked off the main thread; the keypad ignores taps while checking and forgets digits when hidden.
+- The vault no longer stays open forever if you leave a picker or share sheet for another app: it locks after
+  5 minutes, and always when the screen turns off.
+- Sharing: read-only, errors reach the other app instead of a silently short file, no plaintext temp file on
+  Android 10, files over 256 MB are streamed.
+- Notes: links limited to web, mail and phone; unreadable notes say so; autosave no longer re-decrypts the note.
+- Keyboards are asked not to learn anything typed in BleedSeed.
+- `tools/build_editor.py` leaves out the non-SIMD runtime, threaded builds and source maps.
 
 ## 3.7: security review fixes
 - **New media is encrypted with chunked AES-256-GCM** (`ChunkedGcm.kt`): still seekable, and now any change,

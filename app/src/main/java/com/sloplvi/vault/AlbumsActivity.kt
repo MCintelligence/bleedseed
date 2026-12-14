@@ -61,7 +61,7 @@ class AlbumsPage(act: VaultBase, intent: Intent, private val embedded: Boolean =
         pickMode = intent.getBooleanExtra(GalleryActivity.EXTRA_PICK, false)
 
         bar = TopBar(this, title(), if (embedded) null else ({ @Suppress("DEPRECATION") act.onBackPressed() }))
-        search = EditText(this).apply {
+        search = EditText(this).noLearning().apply {
             hint = "Search albums"
             setHintTextColor(C.TEXT2); setTextColor(C.TEXT)
             typeface = F.body(context); textSize = 15f

@@ -80,7 +80,7 @@ class GalleryActivity : VaultBase() {
         single = intent.getBooleanExtra(EXTRA_SINGLE, false)
 
         bar = TopBar(this, Lib.label(ref), { @Suppress("DEPRECATION") onBackPressed() })
-        search = EditText(this).apply {
+        search = EditText(this).noLearning().apply {
             hint = "Search by name"
             setHintTextColor(C.TEXT2); setTextColor(C.TEXT)
             typeface = F.body(context); textSize = 15f

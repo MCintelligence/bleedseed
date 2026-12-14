@@ -37,10 +37,6 @@ RGBA = {"rgba(35,134,74,": "rgba(199,54,47,", "rgba(95,207,133,": "rgba(240,106,
 
 HOME_ICON = ('<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" '
              'stroke-linecap="round" stroke-linejoin="round"><path d="M4 11 12 4l8 7"/><path d="M6 9.5V20h12V9.5"/></svg>')
-BACK_BTN = ('<button class="icon" id="vaultBack" aria-label="Back to BleedSeed" style="color:var(--ink);margin-left:-8px">'
-            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">'
-            '<path d="M15 5l-7 7 7 7"/></svg></button>')
-
 
 QUICK_ICONS = {
     "enhance": '<path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><circle cx="12" cy="12" r="3.2"/>',
@@ -57,22 +53,6 @@ def must(pattern, repl, s, flags=re.S, count=0):
     if n == 0:
         sys.exit(f"build_editor: pattern not found, Seedling changed? -> {pattern[:70]}")
     return out
-
-
-def recolor_greens(path):
-    """Turns the green backdrop in a quick-action thumbnail into the matching soft red."""
-    try:
-        from PIL import Image
-    except ImportError:
-        print("build_editor: Pillow not installed, thumbnail left green"); return
-    im = Image.open(path).convert("HSV")
-    px = im.load()
-    for y in range(im.height):
-        for x in range(im.width):
-            h, sat, v = px[x, y]
-            if 38 <= h <= 135 and sat > 10:      # PIL hue 0-255: ~54-190 degrees = greens
-                px[x, y] = ((h + 255 - 88) % 256 if h > 88 else 2, sat, v)
-    im.convert("RGB").save(path, quality=90)
 
 
 def lean_home(s):
@@ -174,7 +154,9 @@ def main():
 
     if OUT.exists():
         shutil.rmtree(OUT)
-    shutil.copytree(www, OUT, ignore=shutil.ignore_patterns("models", "native.js", "config.js", ".*"))
+    # only the SIMD AI runtime: every supported WebView has WebAssembly SIMD (saves ~10 MB)
+    shutil.copytree(www, OUT, ignore=shutil.ignore_patterns("models", "native.js", "config.js", ".*",
+                                                           "ort-wasm.wasm", "*threaded*", "*.map"))
 
     p = OUT / "index.html"
     s = p.read_text(encoding="utf-8")
@@ -196,7 +178,7 @@ def main():
     s = must(r"const APP = \{ name: 'Seedling'", "const APP = { name: 'BleedSeed'", s)
     s = must(r"const IS_NATIVE = [^;]+;", "const IS_NATIVE = true;", s)
     # the home screen no longer waits for a splash to finish
-    s = re.sub(r"animation-delay:1\.(\d\d?)s", lambda m: f"animation-delay:{(int(m.group(1).ljust(2, '0')) - 10) / 100:.2f}s", s)
+    s = re.sub(r"animation-delay:1\.(\d\d?)s", lambda m: f"animation-delay:{max(0, int(m.group(1).ljust(2, '0')) - 10) / 100:.2f}s", s)
     # no config.js; the vault bridge replaces the Capacitor glue
     s = must(r'<script src="config\.js"></script>\n?', "", s)
     s = must(r'<script src="native\.js"></script>', '<script src="bleedseed.js"></script>', s)

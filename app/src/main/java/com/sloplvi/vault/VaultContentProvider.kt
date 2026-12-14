@@ -56,15 +56,20 @@ class VaultContentProvider : ContentProvider() {
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        if (mode != "r") throw SecurityException("read-only")
         Crypto.attach(context!!)
         val f = resolve(uri) ?: throw FileNotFoundException(uri.toString())
         if (Crypto.plaintextSize(f) <= MemFile.LIMIT) MemFile.decrypted(f)?.let { return it }
         // too big to hold in memory: stream it (fine for most share targets, not seekable)
         val pipe = ParcelFileDescriptor.createReliablePipe()
-        Thread {
-            runCatching { FileOutputStream(pipe[1].fileDescriptor).use { out -> Crypto.decryptStream(f).use { it.copyTo(out) } } }
-            runCatching { pipe[1].close() }
-        }.start()
+        streams.execute {
+            try {
+                FileOutputStream(pipe[1].fileDescriptor).use { out -> Crypto.decryptStream(f).use { it.copyTo(out) } }
+                runCatching { pipe[1].close() }
+            } catch (t: Throwable) {
+                runCatching { pipe[1].closeWithError("could not decrypt") }   // the reader sees an error, not a silently short file
+            }
+        }
         return pipe[0]
     }
 
@@ -73,6 +78,8 @@ class VaultContentProvider : ContentProvider() {
     override fun delete(uri: Uri, s: String?, a: Array<out String>?) = 0
 
     companion object {
+        private val streams = java.util.concurrent.Executors.newFixedThreadPool(3)
+
         fun uriFor(ctx: Context, item: MediaItem): Uri =
             Uri.parse("content://${ctx.packageName}.media/${item.type.dir}/${Uri.encode(item.name)}")
 
@@ -83,7 +90,7 @@ class VaultContentProvider : ContentProvider() {
 
 /** Decrypted, seekable copies that live only in RAM (memfd); nothing touches the disk. */
 object MemFile {
-    const val LIMIT = 512L * 1024 * 1024
+    const val LIMIT = 256L * 1024 * 1024     // bigger files are streamed instead, to stay clear of low-memory kills
 
     fun decrypted(f: File): ParcelFileDescriptor? = runCatching {
         if (Build.VERSION.SDK_INT >= 30) {
@@ -103,15 +110,6 @@ object MemFile {
             } finally {
                 Os.close(fd)
             }
-        } else {
-            // Android 10 has no memfd API: use an unnamed cache file (deleted at once, data lives until closed)
-            val tmp = File.createTempFile(".m", null)
-            try {
-                FileOutputStream(tmp).use { out -> Crypto.decryptStream(f).use { it.copyTo(out) } }
-                ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY)
-            } finally {
-                tmp.delete()
-            }
-        }
+        } else null   // Android 10 has no memfd: stream through a pipe rather than write plaintext to a temp file
     }.getOrNull()
 }

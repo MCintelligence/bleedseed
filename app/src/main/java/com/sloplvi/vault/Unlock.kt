@@ -19,8 +19,7 @@ class UnlockActivity : VaultBase() {
 
     private val entered = StringBuilder()
     private var firstPick: String? = null           // while choosing a code: the first entry
-    private var fails = 0
-    private var lockedUntil = 0L
+    @Volatile private var busy = false                // a code is being checked (hashing takes a moment)
     private lateinit var title: TextView
     private lateinit var hint: TextView
     private lateinit var dots: LinearLayout
@@ -56,7 +55,7 @@ class UnlockActivity : VaultBase() {
                     background = rounded(if (k == "OK") C.ACCENT else C.SURFACE, dp(36).toFloat())
                     contentDescription = when (k) { "⌫" -> "Delete"; "OK" -> "Enter"; else -> k }
                     setOnClickListener { v -> v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP); press(k) }
-                    if (k == "⌫") setOnLongClickListener { entered.setLength(0); paint(); true }
+                    if (k == "⌫") setOnLongClickListener { if (!busy) { entered.setLength(0); paint() }; true }
                 }
                 row.addView(key, LinearLayout.LayoutParams(dp(72), dp(72)).apply { setMargins(dp(12), dp(8), dp(12), dp(8)) })
             }
@@ -68,8 +67,11 @@ class UnlockActivity : VaultBase() {
         paint()
     }
 
+    override fun onStop() { entered.setLength(0); firstPick = null; super.onStop() }   // never leave digits behind
+
     private fun press(k: String) {
-        if (System.currentTimeMillis() < lockedUntil) { paint(); return }
+        if (busy) return
+        if (Lockout.remainingMs(this) > 0) { paint(); return }
         when (k) {
             "⌫" -> if (entered.isNotEmpty()) entered.setLength(entered.length - 1)
             "OK" -> { submit(); return }
@@ -86,29 +88,34 @@ class UnlockActivity : VaultBase() {
                 code.length < 4 -> say("Use at least 4 digits")
                 firstPick == null -> { firstPick = code; paint() }
                 firstPick == code -> {
-                    Store.setCode(this, code, Space.REAL)
                     firstPick = null
-                    SecretCodeReceiver.open(this, Space.REAL, viaDialer = false)
-                    finish()
+                    check({ Store.setCode(it, code, Space.REAL); Space.REAL }) { s -> if (s != null) { SecretCodeReceiver.open(this, s, viaDialer = false); finish() } }
                 }
                 else -> { firstPick = null; say("Those didn't match. Start again") }
             }
             return
         }
-        val space = Store.spaceFor(this, code)
-        if (space == null) {
-            fails++
-            if (fails >= 5) { lockedUntil = System.currentTimeMillis() + 30_000; fails = 0 }
+        if (Lockout.remainingMs(this) > 0) { paint(); return }
+        check({ ctx -> Store.spaceFor(ctx, code).also { if (it == null) Lockout.failed(ctx) else Lockout.succeeded(ctx) } }) { space ->
+            if (space != null) { SecretCodeReceiver.open(this, space, viaDialer = false); finish(); return@check }
             dots.animate().translationX(dp(14).toFloat()).setDuration(50).withEndAction {
                 dots.animate().translationX(-dp(14).toFloat()).setDuration(80).withEndAction {
                     dots.animate().translationX(0f).setDuration(50).start()
                 }.start()
             }.start()
-            say(if (lockedUntil > System.currentTimeMillis()) "Too many tries. Wait 30 seconds" else "Wrong code")
-            return
+            val left = Lockout.remainingMs(this)
+            say(if (left > 0) Lockout.waitText(left) else "Wrong code")
         }
-        SecretCodeReceiver.open(this, space, viaDialer = false)
-        finish()
+    }
+
+    /** Runs [work] (code hashing) off the main thread, then [done] back on it, unless the screen went away. */
+    private fun check(work: (android.content.Context) -> Space?, done: (Space?) -> Unit) {
+        busy = true; paint()
+        val app = applicationContext
+        Thread {
+            val r = runCatching { work(app) }.getOrNull()
+            runOnUiThread { busy = false; if (!isFinishing && !isDestroyed) { paint(); done(r) } }
+        }.start()
     }
 
     private fun say(msg: String) { paint(); hint.text = msg; hint.setTextColor(C.ACCENT) }
@@ -120,7 +127,8 @@ class UnlockActivity : VaultBase() {
             hint.text = if (firstPick == null) "4 to 12 digits. You'll type it here to open BleedSeed." else "To make sure it's right."
         } else {
             title.text = "Enter your code"
-            hint.text = if (System.currentTimeMillis() < lockedUntil) "Too many tries. Wait 30 seconds" else " "
+            val left = Lockout.remainingMs(this)
+            hint.text = if (busy) "Checking…" else if (left > 0) Lockout.waitText(left) else " "
         }
         dots.removeAllViews()
         val n = entered.length

@@ -55,7 +55,7 @@ class NotesPage(act: VaultBase, intent: Intent, private val embedded: Boolean = 
 
         val bar = TopBar(this, "Story", if (embedded) null else ({ finish() }))
         if (embedded) bar.action(R.drawable.ic_lock, "Lock") { VaultBase.lockAll() }
-        val search = EditText(this).apply {
+        val search = EditText(this).noLearning().apply {
             hint = "Search notes and files"
             setHintTextColor(C.TEXT2)
             setTextColor(C.TEXT)

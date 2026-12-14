@@ -74,7 +74,7 @@ class NoteActivity : VaultBase(), MdActions {
         }
         readScroll = ScrollView(this).apply { addView(readCol); isVerticalScrollBarEnabled = false }
 
-        titleEdit = EditText(this).apply {
+        titleEdit = EditText(this).noLearning().apply {
             textSize = 26f
             setTextColor(C.TEXT)
             setHintTextColor(C.TEXT2)
@@ -86,7 +86,7 @@ class NoteActivity : VaultBase(), MdActions {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             setPadding(dp(20), dp(4), dp(20), dp(8))
         }
-        bodyEdit = EditText(this).apply {
+        bodyEdit = EditText(this).noLearning().apply {
             textSize = 16f
             setTextColor(C.TEXT)
             setHintTextColor(C.TEXT2)
@@ -195,8 +195,11 @@ class NoteActivity : VaultBase(), MdActions {
 
     override fun onPause() {
         super.onPause()
+        main.removeCallbacks(restyle)
         if (editing) { main.removeCallbacks(autosave); saveBody(); applyTitle() }
     }
+
+    override fun onDestroy() { main.removeCallbacks(restyle); main.removeCallbacks(autosave); super.onDestroy() }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
@@ -207,7 +210,8 @@ class NoteActivity : VaultBase(), MdActions {
 
     /** The note's text; marks the note unreadable (and returns "") if it can't be decrypted. */
     private var unreadable = false
-    private fun body(): String = try { note.readStrict() } catch (t: Throwable) { unreadable = true; "" }
+    private var lastSaved: String? = null          // what's on disk, so autosave needn't decrypt the note every time
+    private fun body(): String = try { note.readStrict().also { lastSaved = it } } catch (t: Throwable) { unreadable = true; "" }
 
     private fun setEditing(on: Boolean) {
         if (on && unreadable) { toast("This note couldn't be decrypted, so it can't be edited"); return }
@@ -238,9 +242,9 @@ class NoteActivity : VaultBase(), MdActions {
     private fun saveBody() {
         if (!editing) return
         val t = bodyEdit.text.toString()
-        val saved = body()
+        val saved = lastSaved ?: body()
         if (unreadable) return                           // never overwrite a note we couldn't read
-        if (t != saved) note.write(t)
+        if (t != saved) { note.write(t); lastSaved = t }
     }
 
     private fun applyTitle() {
@@ -265,7 +269,13 @@ class NoteActivity : VaultBase(), MdActions {
             setOnClickListener { renameDialog() }
         })
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val src = note.read()
+        val src = this.body()
+        if (unreadable) {
+            body.addView(text("This note couldn't be decrypted, so it's read-only to keep it safe.", 15f, C.ACCENT, center = true).apply { setPadding(0, dp(48), 0, 0) },
+                LinearLayout.LayoutParams(-1, -2))
+            readCol.addView(body)
+            return
+        }
         if (src.isBlank()) {
             body.addView(text("Empty note. Tap ✎ to write.", 15f, C.TEXT2, center = true).apply { setPadding(0, dp(48), 0, 0) },
                 LinearLayout.LayoutParams(-1, -2))
@@ -303,7 +313,10 @@ class NoteActivity : VaultBase(), MdActions {
     override fun openTag(tag: String) = startActivity(Intent(this, NotesActivity::class.java).putExtra(NotesActivity.EXTRA_TAG, tag))
 
     override fun openUrl(url: String) {
-        val uri = Uri.parse(if (url.contains("://")) url else "https://$url")
+        val u = url.trim()
+        val uri = Uri.parse(if (u.contains("://") || u.startsWith("mailto:", true) || u.startsWith("tel:", true)) u else "https://$u")
+        // only ordinary links: no intent://, file://, content:// or app-specific schemes from a note
+        if (uri.scheme?.lowercase() !in setOf("http", "https", "mailto", "tel")) { toast("That kind of link can't be opened from a note"); return }
         confirm("Open link?", "This leaves BleedSeed and opens:\n$uri", "Open") {
             launchExternal(Intent(Intent.ACTION_VIEW, uri))
         }

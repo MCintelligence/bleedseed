@@ -102,7 +102,7 @@ fun Activity.choose(title: String, message: String, yes: String, no: String, onY
 }
 
 fun Activity.prompt(title: String, initial: String = "", hint: String = "", numeric: Boolean = false, onOk: (String) -> Unit) {
-    val input = EditText(this).apply {
+    val input = EditText(this).noLearning().apply {
         setText(initial)
         this.hint = hint
         setSelection(text.length)
@@ -178,3 +178,8 @@ fun Activity.changeCode(onDone: () -> Unit) {
     }
 }
 
+
+/** Asks the keyboard not to learn or remember what's typed here (note text, titles, searches, codes). */
+fun android.widget.EditText.noLearning(): android.widget.EditText = apply {
+    imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+}
