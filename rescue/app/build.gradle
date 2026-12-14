@@ -1,0 +1,46 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.sloplvi.rescue'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.sloplvi.rescue'
+        minSdk 30
+        targetSdk 36
+        versionCode 2
+        versionName '1.1'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    // Signing: keystore/rescue.jks plus keystore/keystore.properties (both kept OUT of git).
+    // KEEP keystore/rescue.jks: updates to this app only install if signed with it.
+    def keyProps = new Properties()
+    def kp = rootProject.file('keystore/keystore.properties'); if (kp.exists()) kp.withInputStream { keyProps.load(it) }
+    def hasKey = rootProject.file('keystore/rescue.jks').exists() && keyProps.getProperty('storePassword') != null
+    if (!hasKey) logger.warn('Rescue: keystore/rescue.jks or keystore/keystore.properties missing; using a throwaway key.')
+    signingConfigs {
+        release {
+            if (hasKey) {
+                storeFile rootProject.file('keystore/rescue.jks')
+                storePassword keyProps.getProperty('storePassword')
+                keyAlias keyProps.getProperty('keyAlias', 'rescue')
+                keyPassword keyProps.getProperty('keyPassword', keyProps.getProperty('storePassword'))
+            }
+        }
+    }
+    buildTypes {
+        release { minifyEnabled false; if (hasKey) signingConfig signingConfigs.release }
+        debug { if (hasKey) signingConfig signingConfigs.release }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    packaging { resources { excludes += ['META-INF/versions/**', 'META-INF/*.kotlin_module'] } }
+}
+
+dependencies {
+    implementation 'androidx.annotation:annotation:1.9.1'
+    implementation 'org.bouncycastle:bcprov-jdk15to18:1.87'
+    implementation 'org.bouncycastle:bcpkix-jdk15to18:1.87'
+    implementation 'org.conscrypt:conscrypt-android:2.5.3'
+}

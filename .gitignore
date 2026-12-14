@@ -1,0 +1,11 @@
+.gradle/
+build/
+app/build/
+local.properties
+
+# signing key and its passwords: never commit
+keystore/
+*.jks
+*.keystore
+keystore.properties
+.kotlin/

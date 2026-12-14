@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- What Android shows in the app list / Settings and (while visible) under the launcher icon. -->
+    <string name="app_name">BleedSeed</string>
+</resources>
