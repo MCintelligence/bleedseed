@@ -39,10 +39,11 @@ open class VaultBase : Activity() {
         private val open = mutableListOf<Activity>()
 
         /** Closes every vault screen and forgets which vault was open, plus anything held in memory. */
-        fun lockAll(keepKey: Boolean = false) {
+        /** [except]: a screen that closes itself afterwards (the keypad, once the vault is on top of it). */
+        fun lockAll(keepKey: Boolean = false, except: Activity? = null) {
             main.removeCallbacks(externalTimeout)
             externalFlow = false
-            open.toList().forEach { it.finish() }
+            open.toList().forEach { if (it !== except) it.finish() }
             Session.space = null
             if (!keepKey) Crypto.lock()
             Thumbs.clearMemory()
@@ -146,15 +147,20 @@ class SecretCodeReceiver : BroadcastReceiver() {
         fun open(context: Context, space: Space, viaDialer: Boolean = true) {
             val from = context as? Activity
             // never carry one vault's screens into the other; from the keypad the key was just loaded, keep it
-            VaultBase.lockAll(keepKey = from != null)
+            VaultBase.lockAll(keepKey = from != null, except = from)
             Session.space = space
             if (viaDialer) Store.setCodeVerified(context, space)
             val i = Intent(context, VaultActivity::class.java)
-            // From the keypad: open on top in the same task and let the keypad close, instead of clearing the
-            // task and starting it again (which looked like the app opening twice). From the dialer: a fresh task.
+            // From the keypad: the vault opens on top in the same task, and only then does the keypad close,
+            // underneath and without its own animation. (Closing it first played a closing animation and then
+            // the vault's opening one: it looked like the app opened twice.) From the dialer: a fresh task.
             if (from == null) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             context.startActivity(i)
-            from?.finish()
+            if (from != null) {
+                if (android.os.Build.VERSION.SDK_INT >= 34) from.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)
+                from.finish()
+                @Suppress("DEPRECATION") if (android.os.Build.VERSION.SDK_INT < 34) from.overridePendingTransition(0, 0)
+            }
         }
     }
 }
