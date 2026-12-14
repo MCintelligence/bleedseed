@@ -38,6 +38,8 @@ interface EditorHost {
 class EditorPage(act: VaultBase, intent: Intent, private val host: EditorHost? = null) : Page(act, intent) {
     // Each vault gets its own origin, so the editor's sticker shelf and settings never cross between them.
     // The real vault keeps the original host so existing stickers stay where they are.
+    /** The vault this editor belongs to (its shelf lives there). */
+    private val space = Session.cur()
     private val HOST = if (Session.cur() == Space.DECOY) "b.appassets.androidplatform.net" else "appassets.androidplatform.net"
     companion object {
         private const val REQ_PICK = 32
@@ -123,9 +125,19 @@ class EditorPage(act: VaultBase, intent: Intent, private val host: EditorHost? =
         WebResourceResponse(mimeOf(clean), if (mimeOf(clean).startsWith("text") || clean.endsWith(".json")) "utf-8" else null, assets.open(clean))
     }.getOrNull()
 
-    /** /vault/photos/<name>: a photo from the vault, decrypted only into this page. */
+    /** /vault/photos/<name>: a photo from the vault; /vault/shelf/<id> and /vault/shelf/t/<id>: a shelf item and
+     *  its preview. All decrypted only into this page, never to disk. */
     private fun vaultFile(path: String): WebResourceResponse? {
         val parts = path.split('/')
+        if (parts.firstOrNull() == "shelf") {
+            val thumb = parts.size == 3 && parts[1] == "t"
+            val id = if (thumb) parts[2] else parts.getOrNull(1) ?: return null
+            if ((!thumb && parts.size != 2) || !Shelf.validId(id)) return null
+            val b = Shelf.bytes(this, space, id, thumb) ?: return null
+            val png = b.size > 3 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte()
+            return WebResourceResponse(if (png) "image/png" else "image/jpeg", null, 200, "OK",
+                mapOf("Content-Length" to b.size.toString(), "Cache-Control" to "no-store"), ByteArrayInputStream(b))
+        }
         if (parts.size != 2 || parts[0] != MediaType.PHOTO.dir) return null
         val item = Store.find(this, MediaType.PHOTO, Uri.decode(parts[1])) ?: return null
         // decrypt fully in memory so the page gets a complete, known-length image
@@ -182,6 +194,19 @@ class EditorPage(act: VaultBase, intent: Intent, private val host: EditorHost? =
             runOnUiThread { toast("Saved to Unsorted") }
             true
         }.getOrDefault(false)
+
+        /** The shelf (stickers, saved creations), encrypted in the vault. JSON list of {id, kind, t, border, size}. */
+        @JavascriptInterface
+        fun shelfList(): String = runCatching { Shelf.list(applicationContext, space) }.getOrDefault("[]")
+
+        @JavascriptInterface
+        fun shelfPut(id: String, meta: String, png: String, thumb: String): Boolean = runCatching {
+            Shelf.put(applicationContext, space, id, JSONObject(meta), Base64.decode(png, Base64.DEFAULT),
+                thumb.takeIf { it.isNotEmpty() }?.let { Base64.decode(it, Base64.DEFAULT) })
+        }.getOrDefault(false)
+
+        @JavascriptInterface
+        fun shelfDelete(id: String) { runCatching { Shelf.delete(applicationContext, space, id) } }
 
         @JavascriptInterface
         fun close() = runOnUiThread { if (host != null) host.editorExit() else finish() }

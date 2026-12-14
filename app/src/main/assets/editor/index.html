@@ -2633,7 +2633,7 @@ function seg(id, value, opts, on){
 function meter(n, label){ return `<span class="meter" aria-label="${label} ${n} of 3"><b>${label}</b>${[1, 2, 3].map(k => `<i class="${k <= n ? 'on' : ''}"></i>`).join('')}</span>`; }
 async function renderSettings(){
   const B = $('#setBody'); if (!B || $('#settings').hidden) return;
-  const gal = GAL.items.length, galBytes = GAL.items.reduce((a, i) => a + (i.blob ? i.blob.size : 0), 0);
+  const gal = GAL.items.length, galBytes = GAL.items.reduce((a, i) => a + (i.blob ? i.blob.size : (i.size || 0)), 0);
   let modelBytes = 0; for (const id of Object.keys(MODELS)) if (!MODELS[id].builtIn && downloaded[id]) modelBytes += MODELS[id].bytes;
   B.innerHTML = `
     <section><h3>AI subject model</h3><p class="shelp">Used by Magic Eraser, Background Changer and Portrait Blur. Everything runs on this device; nothing is uploaded.</p>
@@ -2687,7 +2687,7 @@ async function renderSettings(){
   segBind('sScale', 'saveScale', v => +v, () => { expScale = SET.saveScale; }); segBind('sFormat', 'saveFormat');
   segBind('sTheme', 'theme', v => v, applySettings); segBind('sMotion', 'motion', v => v, applySettings);
   const cl = $('#sClear'); cl.onclick = async () => { if (!cl.dataset.sure) { cl.dataset.sure = 1; cl.textContent = 'Tap again to clear'; return; }
-    for (const it of GAL.items.slice()) { try { await galTx('readwrite', st => st.delete(it.id)); } catch (e) {} } GAL.items = []; renderGallery(); renderSettings(); toast('Creations cleared'); };
+    for (const it of GAL.items.slice()) { try { await galForget(it.id); } catch (e) {} } GAL.items = []; renderGallery(); renderSettings(); toast('Creations cleared'); };
 }
 
 expScale = SET.saveScale;
@@ -2712,12 +2712,12 @@ function stickerSheet(){
   $('#stClose').onclick = closeOverlay;
   $('#stGrid .new').addEventListener('click', () => setTimeout(closeOverlay, 0));
   list.forEach(it => { const b = document.createElement('button'); b.setAttribute('aria-label', 'Add this sticker'); b.innerHTML = `<img alt="" src="${it.thumb}">`;
-    b.onclick = async () => { closeOverlay(); const c = await blobCanvas(it.blob); const L = addLayer({ kind: 'sticker', name: 'Sticker ' + (layers.filter(l => l.kind === 'sticker').length + 1), src: c, outline: it.border ?? SET.border, shadow: SET.shadow }); fitLayer(L, .5); draw(); refresh(); };
+    b.onclick = async () => { closeOverlay(); const c = await blobCanvas(await galBlob(it)); const L = addLayer({ kind: 'sticker', name: 'Sticker ' + (layers.filter(l => l.kind === 'sticker').length + 1), src: c, outline: it.border ?? SET.border, shadow: SET.shadow }); fitLayer(L, .5); draw(); refresh(); };
     $('#stGrid').appendChild(b); });
 }
 
 /* ---------- home & gallery ---------- */
-/* Your stickers and edited photos are kept in this browser's own storage (IndexedDB) on this device */
+/* Your stickers and edited photos: in BleedSeed, encrypted in the vault (see galLoad); otherwise IndexedDB */
 const GAL = { items: [], tab: 'sticker', db: null };
 function galDB(){
   if (GAL.db) return GAL.db;
@@ -2728,18 +2728,49 @@ function galDB(){
 }
 async function dbTx(store, mode, fn){ const db = await galDB(); return new Promise((res, rej) => { const tx = db.transaction(store, mode), st = tx.objectStore(store), out = fn(st); tx.oncomplete = () => res(out && out.result); tx.onerror = () => rej(tx.error); }); }
 const galTx = (mode, fn) => dbTx('items', mode, fn);
-async function galLoad(){ try { GAL.items = (await galTx('readonly', st => st.getAll())) || []; } catch (e) { GAL.items = []; } GAL.items.sort((a, b) => b.t - a.t); renderGallery(); }
+/* Inside BleedSeed the shelf lives in the vault, encrypted (the app's Shelf); this page only keeps
+   images in memory while it shows them. Items from the browser's own storage (before BleedSeed 3.9)
+   are moved into the vault once, then deleted here. */
+const SHELF = (window.BleedSeed && window.BleedSeed.shelfList) ? window.BleedSeed : null;
+const shelfItem = m => ({ ...m, blob: null, url: '/vault/shelf/' + m.id, thumb: '/vault/shelf/t/' + m.id });
+const b64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+async function galBlob(it){ if (!it.blob && it.url) it.blob = await (await fetch(it.url)).blob(); return it.blob; }
+async function shelfPut(item){
+  const thumbB64 = item.thumb && item.thumb.startsWith('data:') ? item.thumb.split(',')[1] : '';
+  return SHELF.shelfPut(item.id, JSON.stringify({ kind: item.kind, t: item.t, border: item.border }), await b64(item.blob), thumbB64);
+}
+async function shelfMigrate(){
+  let old = [];
+  try { old = (await galTx('readonly', st => st.getAll())) || []; } catch (e) { return; }
+  let moved = 0;
+  for (const it of old) {
+    try { if (it.blob && await shelfPut(it)) { await galTx('readwrite', st => st.delete(it.id)); moved++; } } catch (e) {}
+  }
+  if (moved) toast(moved === 1 ? '1 sticker moved into the vault' : moved + ' stickers moved into the vault');
+}
+let shelfMigrated = false;
+async function galLoad(){
+  if (SHELF) {
+    if (!shelfMigrated) { shelfMigrated = true; await shelfMigrate(); }
+    try { GAL.items = JSON.parse(SHELF.shelfList()).map(shelfItem); } catch (e) { GAL.items = []; }
+  } else { try { GAL.items = (await galTx('readonly', st => st.getAll())) || []; } catch (e) { GAL.items = []; } }
+  GAL.items.sort((a, b) => b.t - a.t); renderGallery();
+}
 async function galAdd(kind, canvas, meta = {}){
   const max = kind === 'sticker' ? 1400 : 2400, c = scaled(canvas, max);
   const blob = await new Promise(r => c.toBlob(r, kind === 'sticker' ? 'image/png' : 'image/jpeg', .9));
   const tc0 = scaled(canvas, 240), tc = kind === 'sticker' && meta.border ? outlined(tc0, meta.border * tc0.width / canvas.width, '#FFFFFF') : tc0, thumb = tc.toDataURL(kind === 'sticker' ? 'image/png' : 'image/jpeg', .82);
   const item = { id: Date.now() + '-' + Math.random().toString(36).slice(2, 7), kind, blob, thumb, t: Date.now(), border: meta.border ?? 16 };
-  try { await galTx('readwrite', st => st.put(item)); GAL.items.unshift(item);
-    const same = GAL.items.filter(i => i.kind === kind); if (same.length > 60) { const old = same[same.length - 1]; await galTx('readwrite', st => st.delete(old.id)); GAL.items = GAL.items.filter(i => i !== old); }
+  try {
+    if (SHELF) { if (!(await shelfPut(item))) throw new Error('shelf'); Object.assign(item, { url: '/vault/shelf/' + item.id, size: blob.size }); }
+    else await galTx('readwrite', st => st.put(item));
+    GAL.items.unshift(item);
+    const same = GAL.items.filter(i => i.kind === kind); if (same.length > 60) { const old = same[same.length - 1]; await galForget(old.id); GAL.items = GAL.items.filter(i => i !== old); }
   } catch (e) { toast('Could not save to this device’s storage'); }
   renderGallery();
 }
-async function galDel(item){ try { await galTx('readwrite', st => st.delete(item.id)); } catch (e) {} GAL.items = GAL.items.filter(i => i !== item); renderGallery(); }
+async function galForget(id){ if (SHELF) SHELF.shelfDelete(id); else await galTx('readwrite', st => st.delete(id)); }
+async function galDel(item){ try { await galForget(item.id); } catch (e) {} GAL.items = GAL.items.filter(i => i !== item); renderGallery(); }
 function renderGallery(){
   const G = $('#galGrid'); if (!G) return; G.innerHTML = '';
   const st = GAL.items.filter(i => i.kind === 'sticker'), ph = GAL.items.filter(i => i.kind === 'photo');
@@ -2762,12 +2793,12 @@ function galOpen(it){
     <button class="btn" id="gS">Save to phone</button>
     <button class="btn" id="gD">Delete</button></div>${st ? '' : '<p class="mono">Editing starts a new canvas from this photo.</p>'}
     <div class="btnrow end"><button class="btn" id="gC">Close</button></div>`);
-  const url = URL.createObjectURL(it.blob); $('#overlayCard .gprev img').src = url;
-  const done = () => { URL.revokeObjectURL(url); closeOverlay(); };
+  const url = it.blob ? URL.createObjectURL(it.blob) : it.url; $('#overlayCard .gprev img').src = url;
+  const done = () => { if (url.startsWith('blob:')) URL.revokeObjectURL(url); closeOverlay(); };
   $('#gC').onclick = done;
-  $('#gS').onclick = async () => { const c0 = await blobCanvas(it.blob), c = st && it.border ? outlined(c0, it.border, '#FFFFFF') : c0; done(); saveCanvas(c, 'seedling-' + it.kind + '-' + it.t + '.png'); };
+  $('#gS').onclick = async () => { const c0 = await blobCanvas(await galBlob(it)), c = st && it.border ? outlined(c0, it.border, '#FFFFFF') : c0; done(); saveCanvas(c, 'seedling-' + it.kind + '-' + it.t + '.png'); };
   $('#gD').onclick = () => { const b = $('#gD'); if (b.dataset.sure) { done(); galDel(it); toast('Deleted'); } else { b.dataset.sure = 1; b.textContent = 'Tap again to delete'; b.style.color = 'var(--die)'; } };
-  $('#gA').onclick = async () => { const c = await blobCanvas(it.blob); done();
+  $('#gA').onclick = async () => { const c = await blobCanvas(await galBlob(it)); done();
     if (st) { hideHome(); const L = addLayer({ kind: 'sticker', name: 'Sticker ' + (layers.filter(l => l.kind === 'sticker').length + 1), src: c, outline: it.border ?? SET.border, shadow: SET.shadow }); fitLayer(L, .6); draw(); refresh(); }
     else openAsCanvas(c, 'Photo'); };
 }

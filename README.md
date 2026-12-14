@@ -1,7 +1,13 @@
 # BleedSeed
 
 Private Android vault (photos, videos, notes) with Seedling's photo editor built in. App id `com.sloplvi.bleedseed2`,
-current version 3.8. The companion **BleedSeed Rescue** app is in [`rescue/`](rescue/).
+current version 3.9. The companion **BleedSeed Rescue** app is in [`rescue/`](rescue/).
+
+## 3.9: encrypted sticker shelf
+- The editor's shelf (stickers and saved creations) now lives in the vault, encrypted like photos (`Shelf.kt`):
+  `<vault>/shelf/<id>.png`, a preview, and an encrypted index. The real vault and the decoy each have their own.
+- On first start the editor moves any items from its old browser storage into the vault and deletes them there.
+- Images are fetched from the app only when shown or used (`/vault/shelf/…`), decrypted in memory, never cached.
 
 ## 3.8: second review round
 - **Wrong-code lockout** shared by the keypad and the dialer code and kept on disk (`Lockout.kt`, unit-tested):
@@ -95,8 +101,8 @@ The editor is the Seedling web app, bundled into the vault and restyled:
 - no splash screen and no Seedling name
 - only the light **Fast** AI model (U²-Net-p, 4.6 MB)
 
-It opens from **Photos → wand icon**, or from any photo with **Edit** or **Make sticker**. Edited photos are saved (encrypted) into the vault's Photos, never the phone's gallery. **Stickers stay in the editor's own shelf** (its WebView storage) — usable while editing, but not shown in the photo vault.
-**Known weakness:** that shelf is not encrypted by BleedSeed (only by the phone's own storage encryption). It runs in a WebView that can only load files from inside the app.
+It opens from **Photos → wand icon**, or from any photo with **Edit** or **Make sticker**. Edited photos are saved (encrypted) into the vault's Photos, never the phone's gallery. **Stickers stay in the editor's own shelf** — usable while editing, but not shown in the photo vault.
+From 3.9 the shelf is stored in the vault, encrypted (see 3.9 above). It runs in a WebView that can only load files from inside the app.
 
 To pull in a newer Seedling, run this, then rebuild:
 
