@@ -39,12 +39,12 @@ open class VaultBase : Activity() {
         private val open = mutableListOf<Activity>()
 
         /** Closes every vault screen and forgets which vault was open, plus anything held in memory. */
-        fun lockAll() {
+        fun lockAll(keepKey: Boolean = false) {
             main.removeCallbacks(externalTimeout)
             externalFlow = false
             open.toList().forEach { it.finish() }
             Session.space = null
-            Crypto.lock()
+            if (!keepKey) Crypto.lock()
             Thumbs.clearMemory()
             Lib.clearMemory()
             AlbumsActivity.forget()
@@ -144,13 +144,17 @@ class SecretCodeReceiver : BroadcastReceiver() {
     companion object {
         /** Opens vault [space]. [viaDialer]: opened by dialing the code, which proves the dialer route works here. */
         fun open(context: Context, space: Space, viaDialer: Boolean = true) {
-            VaultBase.lockAll()                       // never carry one vault's screens into the other
+            val from = context as? Activity
+            // never carry one vault's screens into the other; from the keypad the key was just loaded, keep it
+            VaultBase.lockAll(keepKey = from != null)
             Session.space = space
             if (viaDialer) Store.setCodeVerified(context, space)
-            context.startActivity(
-                Intent(context, VaultActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
-            )
+            val i = Intent(context, VaultActivity::class.java)
+            // From the keypad: open on top in the same task and let the keypad close, instead of clearing the
+            // task and starting it again (which looked like the app opening twice). From the dialer: a fresh task.
+            if (from == null) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            context.startActivity(i)
+            from?.finish()
         }
     }
 }

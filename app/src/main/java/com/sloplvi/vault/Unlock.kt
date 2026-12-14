@@ -89,15 +89,16 @@ class UnlockActivity : VaultBase() {
                 firstPick == null -> { firstPick = code; paint() }
                 firstPick == code -> {
                     firstPick = null
-                    check({ Store.setCode(it, code, Space.REAL); Space.REAL }) { s -> if (s != null) { SecretCodeReceiver.open(this, s, viaDialer = false); finish() } }
+                    check({ Store.setCode(it, code, Space.REAL); Crypto.start(it); Space.REAL }) { s -> if (s != null) SecretCodeReceiver.open(this, s, viaDialer = false) }
                 }
                 else -> { firstPick = null; say("Those didn't match. Start again") }
             }
             return
         }
         if (Lockout.remainingMs(this) > 0) { paint(); return }
-        check({ ctx -> Store.spaceFor(ctx, code).also { if (it == null) Lockout.failed(ctx) else Lockout.succeeded(ctx) } }) { space ->
-            if (space != null) { SecretCodeReceiver.open(this, space, viaDialer = false); finish(); return@check }
+        check({ ctx -> Store.spaceFor(ctx, code).also { if (it == null) Lockout.failed(ctx) else { Lockout.succeeded(ctx); Crypto.start(ctx) } } }) { space ->
+            // the key is unwrapped here, off the main thread, so the vault opens without that pause
+            if (space != null) { SecretCodeReceiver.open(this, space, viaDialer = false); return@check }
             dots.animate().translationX(dp(14).toFloat()).setDuration(50).withEndAction {
                 dots.animate().translationX(-dp(14).toFloat()).setDuration(80).withEndAction {
                     dots.animate().translationX(0f).setDuration(50).start()

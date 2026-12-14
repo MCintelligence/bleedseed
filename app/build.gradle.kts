@@ -25,8 +25,8 @@ android {
         applicationId = "com.sloplvi.bleedseed2"
         minSdk = 29
         targetSdk = 36
-        versionCode = 31
-        versionName = "3.8.3"
+        versionCode = 32
+        versionName = "3.8.4"
     }
 
     signingConfigs {

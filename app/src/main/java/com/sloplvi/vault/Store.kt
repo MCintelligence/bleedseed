@@ -109,17 +109,21 @@ object Store {
     // Codes are never stored as typed: only a salted PBKDF2-HMAC-SHA256 hash, so reading the app's settings file
     // doesn't reveal them. Codes saved as plain text by earlier versions are hashed (and the plain copy removed)
     // the first time they're needed. The trade-off: settings can't show the code any more, only change it.
-    private const val PBKDF2_ROUNDS = 120_000
+    // Rounds for new hashes. Codes are short digits, so the lockout (Lockout.kt) and the Keystore do the real
+    // protecting; this only keeps the code from being stored as typed. Hashes record their round count, so
+    // older ones (120 000 rounds, no prefix) still check and are re-hashed with this count on the next unlock.
+    private const val PBKDF2_ROUNDS = 40_000
+    private const val OLD_ROUNDS = 120_000
     private val rng = java.security.SecureRandom()
 
-    private fun pbkdf2(code: String, salt: ByteArray): ByteArray {
-        val spec = javax.crypto.spec.PBEKeySpec(code.toCharArray(), salt, PBKDF2_ROUNDS, 256)
+    private fun pbkdf2(code: String, salt: ByteArray, rounds: Int = PBKDF2_ROUNDS): ByteArray {
+        val spec = javax.crypto.spec.PBEKeySpec(code.toCharArray(), salt, rounds, 256)
         return try { javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded } finally { spec.clearPassword() }
     }
 
     private fun hashOf(code: String): String {
         val salt = ByteArray(16).also { rng.nextBytes(it) }
-        return android.util.Base64.encodeToString(salt + pbkdf2(code, salt), android.util.Base64.NO_WRAP)
+        return "r$PBKDF2_ROUNDS:" + android.util.Base64.encodeToString(salt + pbkdf2(code, salt), android.util.Base64.NO_WRAP)
     }
 
     /** Hashes any code an earlier version stored as plain text, then deletes the plain copy. */
@@ -136,9 +140,12 @@ object Store {
     private fun matches(ctx: Context, s: Space, code: String): Boolean {
         val stored = prefs(ctx).getString("code_h${s.key}", null)
             ?: return s == Space.REAL && !hasCode(ctx) && code == DEFAULT_CODE      // fresh install, before a code is chosen
-        val raw = runCatching { android.util.Base64.decode(stored, android.util.Base64.NO_WRAP) }.getOrNull() ?: return false
+        val rounds = if (stored.startsWith("r")) stored.substringBefore(':').drop(1).toIntOrNull() ?: return false else OLD_ROUNDS
+        val raw = runCatching { android.util.Base64.decode(stored.substringAfter(':'), android.util.Base64.NO_WRAP) }.getOrNull() ?: return false
         if (raw.size != 48) return false
-        return java.security.MessageDigest.isEqual(raw.copyOfRange(16, 48), pbkdf2(code, raw.copyOfRange(0, 16)))
+        val ok = java.security.MessageDigest.isEqual(raw.copyOfRange(16, 48), pbkdf2(code, raw.copyOfRange(0, 16), rounds))
+        if (ok && rounds != PBKDF2_ROUNDS) setCode(ctx, code, s)        // bring an older hash up to date
+        return ok
     }
 
     /** Whether [code] opens vault [s]. */
