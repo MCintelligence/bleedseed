@@ -129,6 +129,11 @@ class SecretCodeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.data?.scheme != "android_secret_code") return
         val dialed = intent.data?.host ?: return
+        // The phone app announces one dialed code twice (current and older message name, both listened for).
+        // Handle it once: otherwise the vault opened, then opened again from the other side.
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (dialed.hashCode() == lastCode && now - lastAt < 3_000) return
+        lastCode = dialed.hashCode(); lastAt = now          // only a hash is kept, never the code
         // Any app can send this message, so it obeys the same wrong-code lockout as the keypad.
         if (!Regex("\\d{3,12}").matches(dialed) || Lockout.remainingMs(context) > 0) return
         val done = goAsync()
@@ -143,6 +148,9 @@ class SecretCodeReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        private var lastCode = 0
+        private var lastAt = 0L
+
         /** Opens vault [space]. [viaDialer]: opened by dialing the code, which proves the dialer route works here. */
         fun open(context: Context, space: Space, viaDialer: Boolean = true) {
             val from = context as? Activity
