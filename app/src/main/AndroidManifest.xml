@@ -12,6 +12,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/BleedSeed"
         android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_rules"
         android:supportsRtl="true"

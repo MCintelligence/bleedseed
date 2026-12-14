@@ -64,6 +64,9 @@ class GalleryActivity : VaultBase() {
     private var daysLeft: Map<String, Int> = emptyMap()
     private val selected = LinkedHashSet<String>()
     private var pendingExport: List<MediaItem> = emptyList()
+    private val searchWait = android.os.Handler(android.os.Looper.getMainLooper())
+    private val runSearch = Runnable { if (!isFinishing) buildRows() }
+    private val SEL = Any()   // "only the selection changed" for the grid
     private val adapter = Adapter()
     private lateinit var drag: DragSelect
     private var loadToken = 0
@@ -91,7 +94,7 @@ class GalleryActivity : VaultBase() {
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) = buildRows()
+                override fun afterTextChanged(s: Editable?) { searchWait.removeCallbacks(runSearch); searchWait.postDelayed(runSearch, 120) }   // after a short pause in typing
             })
         }
         layout = GridLayoutManager(this, cols()).apply {
@@ -110,8 +113,9 @@ class GalleryActivity : VaultBase() {
         }
         grid.pinchColumns({ layout.spanCount }) { setCols(it) }
         drag = DragSelect(grid, { !single && rows.getOrNull(it) is Lib.Row.Cell }) { set, on ->
+            val wasEmpty = selected.isEmpty()
             set.forEach { i -> (rows.getOrNull(i) as? Lib.Row.Cell)?.item?.let { if (on) selected.add(it.name) else selected.remove(it.name) } }
-            adapter.notifyDataSetChanged(); updateBar()
+            selectionChanged(set, wasEmpty); updateBar()
         }
         grid.addOnItemTouchListener(drag)
 
@@ -354,7 +358,8 @@ class GalleryActivity : VaultBase() {
 
     private fun batchRename(list: List<MediaItem>) = batchRenameSheet(list) { mode, text ->
         val ctx = applicationContext; val s = space
-        val ordered = items.filter { it in list }   // number them in the order they're shown
+        val wanted = list.toHashSet()
+        val ordered = items.filter { it in wanted }   // number them in the order they're shown
         bg("Renaming ${list.size}…") {
             val n = Lib.batchRename(ctx, ordered, mode, text, s)
             if (n == list.size) "Renamed $n" else "Renamed $n of ${list.size} (some names were taken)"
@@ -411,9 +416,16 @@ class GalleryActivity : VaultBase() {
     // ---------- picking ----------
 
     private fun toggle(item: MediaItem, pos: Int) {
+        val wasEmpty = selected.isEmpty()
         if (!selected.add(item.name)) selected.remove(item.name)
-        adapter.notifyItemChanged(pos)
+        selectionChanged(listOf(pos), wasEmpty)
         updateBar()
+    }
+
+    /** Only the tick marks change: redraw just those cells, or every cell's tick when selecting starts or ends. */
+    private fun selectionChanged(positions: Collection<Int>, wasEmpty: Boolean) {
+        if (wasEmpty != selected.isEmpty()) adapter.notifyItemRangeChanged(0, rows.size, SEL)
+        else positions.forEach { adapter.notifyItemChanged(it, SEL) }
     }
 
     private fun finishPick(names: List<String> = items.filter { it.name in selected }.map { it.name }) {
@@ -432,15 +444,18 @@ class GalleryActivity : VaultBase() {
         }
     }
 
+    override fun onDestroy() { searchWait.removeCallbacks(runSearch); super.onDestroy() }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        val exportList = pendingExport.also { if (requestCode == REQ_EXPORT) pendingExport = emptyList() }   // never kept after the picker
         if (resultCode != RESULT_OK || data == null) return
         when (requestCode) {
             REQ_IMPORT -> importInto(urisOf(data), importRef, space) { AlbumsActivity.forget(); reload() }
             REQ_EXPORT -> {
                 val tree = data.data ?: return
-                val list = pendingExport
+                val list = exportList
                 busy("Exporting…") { done ->
                     val n = Store.export(applicationContext, list, tree)
                     runOnUiThread { done(); toast("Exported $n of ${list.size}"); clearSel() }
@@ -469,6 +484,15 @@ class GalleryActivity : VaultBase() {
             else -> Cell(parent.context, viewType == 1)
         })
 
+        override fun onBindViewHolder(h: Holder, position: Int, payloads: MutableList<Any>) {
+            val r = rows.getOrNull(position)
+            if (payloads.isNotEmpty() && payloads.all { it === SEL } && r is Lib.Row.Cell) {
+                (h.itemView as Cell).bindSelection(r.item.name in selected, !single && (selected.isNotEmpty() || pickMode))
+                return
+            }
+            onBindViewHolder(h, position)
+        }
+
         override fun onBindViewHolder(h: Holder, position: Int) {
             when (val r = rows[position]) {
                 is Lib.Row.Header -> (h.itemView as TextView).text = "${r.title}   ·   ${r.count}"
@@ -490,10 +514,11 @@ class GalleryActivity : VaultBase() {
                         if (single) return@setOnLongClickListener false
                         val pos = h.bindingAdapterPosition.takeIf { it >= 0 } ?: return@setOnLongClickListener false
                         val it2 = (rows[pos] as? Lib.Row.Cell)?.item ?: return@setOnLongClickListener false
+                        val wasEmpty = selected.isEmpty()
                         val on = selected.add(it2.name)
                         if (!on) selected.remove(it2.name)
                         drag.start(pos, on)
-                        notifyDataSetChanged(); updateBar(); true
+                        selectionChanged(listOf(pos), wasEmpty); updateBar(); true
                     }
                 }
             }
@@ -555,15 +580,26 @@ class GalleryActivity : VaultBase() {
             Thumbs.load(image, item) { if (note == null) badgeText.text = Thumbs.formatDuration(it) }
             star.visibility = if (fav) VISIBLE else GONE
             name.text = item.displayName
-            if (list) meta.text = "${fileSize(item.size)}  ·  ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.modified))}"
+            if (list) meta.text = "${fileSize(item.size)}  ·  ${dateFmt.format(Date(item.modified))}"
             else nameBar.visibility = if (showName) VISIBLE else GONE
+            bindSelection(isSelected, selecting)
+        }
+
+        // made once per cell, not on every scroll
+        private val checkOn = rounded(C.ACCENT, ctx.dp(11).toFloat())
+        private val checkOff = rounded(if (list) C.SURFACE else 0x33000000, ctx.dp(11).toFloat(), ctx.dp(1.5f), if (list) C.LINE else 0xCCFFFFFF.toInt())
+        private val tickOn = ColorStateList.valueOf(C.ON_ACCENT)
+        private val tickOff = ColorStateList.valueOf(Color.TRANSPARENT)
+
+        fun bindSelection(isSelected: Boolean, selecting: Boolean) {
             shade.visibility = if (isSelected) VISIBLE else GONE
             if (!list) { image.scaleX = if (isSelected) 0.9f else 1f; image.scaleY = image.scaleX }
             check.visibility = if (selecting) VISIBLE else GONE
-            check.background = if (isSelected) rounded(C.ACCENT, context.dp(11).toFloat())
-            else rounded(if (list) C.SURFACE else 0x33000000, context.dp(11).toFloat(), context.dp(1.5f), if (list) C.LINE else 0xCCFFFFFF.toInt())
-            check.imageTintList = ColorStateList.valueOf(if (isSelected) C.ON_ACCENT else Color.TRANSPARENT)
+            check.background = if (isSelected) checkOn else checkOff
+            check.imageTintList = if (isSelected) tickOn else tickOff
         }
+
+        private companion object { val dateFmt: DateFormat = DateFormat.getDateInstance(DateFormat.MEDIUM) }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
             if (list) super.onMeasure(widthMeasureSpec, heightMeasureSpec) else super.onMeasure(widthMeasureSpec, widthMeasureSpec)

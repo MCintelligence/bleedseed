@@ -126,6 +126,7 @@ open class VaultBase : Activity() {
 /** Dialing *#*#code#*#* opens the vault that code belongs to: the real one, or the decoy. */
 class SecretCodeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.data?.scheme != "android_secret_code") return
         val dialed = intent.data?.host ?: return
         // Any app can send this message, so it obeys the same wrong-code lockout as the keypad.
         if (!Regex("\\d{3,12}").matches(dialed) || Lockout.remainingMs(context) > 0) return

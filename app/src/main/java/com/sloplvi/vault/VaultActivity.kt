@@ -168,7 +168,7 @@ class VaultActivity : VaultBase(), EditorHost {
             firstResume = false
             Warmup.afterFirstFrame(this) { loadInBackground() }
             window.decorView.postDelayed({ if (!isFinishing) removeOldBrowserData() }, 2500)
-        } else Thread { loadInBackground() }.start()
+        } else importSoon(force = false)
     }
 
     override fun onPause() {
@@ -177,6 +177,7 @@ class VaultActivity : VaultBase(), EditorHost {
     }
 
     override fun onDestroy() {
+        importer.shutdown()
         pages.forEachIndexed { i, p -> if (built[i]) p.onDestroy() }
         super.onDestroy()
     }
@@ -253,10 +254,21 @@ class VaultActivity : VaultBase(), EditorHost {
         listOf("b1", "b2").forEach { java.io.File(dir, it).deleteRecursively() }
     }
 
+    /** Auto-import in the background: one scan at a time, and on returning to this screen at most every 20 s. */
+    private fun importSoon(force: Boolean) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && now - lastImport < 20_000) return
+        lastImport = now
+        importer.execute { loadInBackground() }
+    }
+    private var lastImport = 0L
+    private val importer = java.util.concurrent.Executors.newSingleThreadExecutor()
+
     /** Auto-import, off the main thread. */
     private fun loadInBackground() {
         val s = Session.space ?: return
         if (!AutoImport.isOn(applicationContext, s)) return
+        lastImport = android.os.SystemClock.elapsedRealtime()
         val n = runCatching { AutoImport.run(applicationContext, s) }.getOrDefault(0)
         if (n > 0) runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
@@ -338,7 +350,7 @@ class VaultActivity : VaultBase(), EditorHost {
             Store.codeOpens(this, Space.REAL, code) -> toast("Use a different code from this vault's")
             else -> {
                 Store.setCode(this, code, Space.DECOY)
-                toast("Type $code on the lock screen to open the decoy and fill it")
+                toast("Decoy code saved. Type it on the lock screen to open the decoy and fill it")
                 refresh()
             }
         }
@@ -355,7 +367,7 @@ class VaultActivity : VaultBase(), EditorHost {
                     confirm("Encrypt this folder?",
                         "From now on BleedSeed moves everything in the folder into the vault, encrypted, and deletes the originals. " +
                             "This starts with what's in it now.", "Encrypt") {
-                        Store.setFolderPublic(this, false); refresh(); Thread { loadInBackground() }.start()
+                        Store.setFolderPublic(this, false); refresh(); importSoon(force = true)
                     }
                 },
                 "Change folder" to { pickImportFolder() },
@@ -364,7 +376,7 @@ class VaultActivity : VaultBase(), EditorHost {
             return
         }
         options("Auto-import folder", listOf(
-            "Import now" to { Thread { loadInBackground() }.start() },
+            "Import now" to { importSoon(force = true) },
             "Use as a public album instead" to {
                 Store.setFolderPublic(this, true); refresh()
                 toast("Its photos and videos now stay unencrypted, as the Public album in each gallery")
@@ -399,7 +411,7 @@ class VaultActivity : VaultBase(), EditorHost {
             "and shows them as the Public album in each gallery. You can hide them from other gallery apps. " +
             "Moving one into a BleedSeed album encrypts it.",
         "Auto-import", "Public album",
-        onYes = { Store.setFolderPublic(this, false); refresh(); toast("Auto-importing from $label"); Thread { loadInBackground() }.start() },
+        onYes = { Store.setFolderPublic(this, false); refresh(); toast("Auto-importing from $label"); importSoon(force = true) },
         onNo = { Store.setFolderPublic(this, true); refresh(); toast("$label is now the Public album") },
     )
 

@@ -44,6 +44,32 @@ object Markdown {
     val BULLET = Regex("^(\\s*)[-*+]\\s+(.*)$")
     val NUMBERED = Regex("^(\\s*)(\\d+)[.)]\\s+(.*)$")
     private val HR = Regex("^\\s*([-*_])(\\s*\\1){2,}\\s*$")
+    // compiled once (they were being rebuilt for every line, on every pause in typing)
+    private val RX0 = Regex("!\\[\\[(photo|video)/([^\\]|]+)")
+    private val RX1 = Regex("^#{1,6} ")
+    private val RX2 = Regex("^\\s*([-*+]|\\d+[.)]|>)\\s+")
+    private val RX3 = Regex("\\[\\[([^\\]|]+)\\|([^\\]]+)\\]\\]")
+    private val RX4 = Regex("\\[\\[([^\\]]+)\\]\\]")
+    private val RX5 = Regex("\\[([^\\]]+)\\]\\([^)]*\\)")
+    private val RX6 = Regex("(\\*\\*|__|~~|==|`)")
+    private val RX7 = Regex("\\s+")
+    private val RX8 = Regex("`[^`]*`")
+    private val RX9 = Regex("`([^`]+)`")
+    private val RX10 = Regex("\\[\\[([^\\]|]+)(?:\\|([^\\]]+))?\\]\\]")
+    private val RX11 = Regex("^(photo|video)/(.+)$")
+    private val RX12 = Regex("^file/(.+)$")
+    private val RX13 = Regex("\\[([^\\]]+)\\]\\(([^)\\s]+)\\)")
+    private val RX14 = Regex("\\*\\*([^*]+)\\*\\*|__([^_]+)__")
+    private val RX15 = Regex("(?<![*\\w])\\*([^*\\n]+)\\*(?!\\*)|(?<![_\\w])_([^_\\n]+)_(?![_\\w])")
+    private val RX16 = Regex("~~([^~]+)~~")
+    private val RX17 = Regex("==([^=]+)==")
+    private val RX18 = Regex("\\*\\*[^*]+\\*\\*|__[^_]+__")
+    private val RX19 = Regex("(?<![*\\w])\\*[^*\\n]+\\*(?!\\*)|(?<![_\\w])_[^_\\n]+_(?![_\\w])")
+    private val RX20 = Regex("~~[^~]+~~")
+    private val RX21 = Regex("==[^=]+==")
+    private val RX22 = Regex("`[^`]+`")
+    private val RX23 = Regex("\\[\\[[^\\]]+\\]\\]")
+    private val RX24 = Regex("\\[[^\\]]+\\]\\([^)\\s]+\\)")
 
     fun tags(text: String): List<String> {
         var inCode = false
@@ -57,7 +83,7 @@ object Markdown {
     }
 
     fun embeds(ctx: Context, text: String): List<MediaItem> =
-        Regex("!\\[\\[(photo|video)/([^\\]|]+)").findAll(text).mapNotNull {
+        RX0.findAll(text).mapNotNull {
             Store.find(ctx, if (it.groupValues[1] == "video") MediaType.VIDEO else MediaType.PHOTO, it.groupValues[2].trim())
         }.toList()
 
@@ -65,23 +91,28 @@ object Markdown {
         val lines = text.lines().filter { !(it.trimStart().startsWith("```") || EMBED_LINE.matches(it) || HR.matches(it)) }
         val joined = lines.joinToString(" ") { line ->
             TASK.find(line)?.let { (if (it.groupValues[2] == " ") "☐ " else "☑ ") + it.groupValues[3] }
-                ?: line.replace(Regex("^#{1,6} "), "").replace(Regex("^\\s*([-*+]|\\d+[.)]|>)\\s+"), "")
+                ?: line.replace(RX1, "").replace(RX2, "")
         }
         var plain = joined
-            .replace(Regex("\\[\\[([^\\]|]+)\\|([^\\]]+)\\]\\]"), "$2")
-            .replace(Regex("\\[\\[([^\\]]+)\\]\\]"), "$1")
-            .replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
-            .replace(Regex("(\\*\\*|__|~~|==|`)"), "")
-            .replace(Regex("\\s+"), " ").trim()
+            .replace(RX3, "$2")
+            .replace(RX4, "$1")
+            .replace(RX5, "$1")
+            .replace(RX6, "")
+            .replace(RX7, " ").trim()
         if (plain.length > max) plain = plain.take(max).trimEnd() + "…"
         return plain
     }
 
-    private fun stripInlineCode(s: String) = Regex("`[^`]*`").replace(s, "")
+    private fun stripInlineCode(s: String) = RX8.replace(s, "")
 
     // ---------- reading view ----------
 
     fun render(ctx: Context, text: String, into: LinearLayout, actions: MdActions) {
+        titles = Store.listNotes(ctx).mapTo(HashSet()) { it.title.lowercase() }   // once per render, not per [[link]]
+        try { renderBody(ctx, text, into, actions) } finally { titles = null }
+    }
+
+    private fun renderBody(ctx: Context, text: String, into: LinearLayout, actions: MdActions) {
         into.removeAllViews()
         val lines = text.lines()
         val para = mutableListOf<String>()
@@ -283,36 +314,39 @@ object Markdown {
 
     private class Rule(val regex: Regex, val apply: (MatchResult) -> Pair<String, List<Any>>)
 
+    /** Note titles (lower case) while render() runs, so each [[link]] doesn't list the notes folder again. */
+    private var titles: HashSet<String>? = null
+
     fun inline(ctx: Context, src: String, a: MdActions): CharSequence {
         val rules = listOf(
-            Rule(Regex("`([^`]+)`")) { m ->
+            Rule(RX9) { m ->
                 m.groupValues[1] to listOf(TypefaceSpan(F.mono(ctx)), BackgroundColorSpan(C.SURFACE), ForegroundColorSpan(C.ACCENT))
             },
-            Rule(Regex("\\[\\[([^\\]|]+)(?:\\|([^\\]]+))?\\]\\]")) { m ->
+            Rule(RX10) { m ->
                 val target = m.groupValues[1].trim()
                 val label = m.groupValues[2].ifEmpty { target }
-                val mm = Regex("^(photo|video)/(.+)$").find(target)
+                val mm = RX11.find(target)
                 val media = mm?.let { Store.find(ctx, if (it.groupValues[1] == "video") MediaType.VIDEO else MediaType.PHOTO, it.groupValues[2]) }
-                val doc = Regex("^file/(.+)$").find(target)?.let { Store.findDoc(ctx, it.groupValues[1].trim()) }
+                val doc = RX12.find(target)?.let { Store.findDoc(ctx, it.groupValues[1].trim()) }
                 if (media != null) label to listOf(Tap(C.ACCENT, true) { a.openMedia(media) })
                 else if (doc != null) "📄 " + (if (m.groupValues[2].isEmpty()) doc.name else label) to listOf(Tap(C.ACCENT, true) { a.openDoc(doc) })
                 else if (target.startsWith("file/")) "📄 ${target.removePrefix("file/")} (missing)" to listOf(ForegroundColorSpan(C.TEXT2))
                 else {
-                    val exists = Store.findNote(ctx, target) != null
+                    val exists = titles?.contains(target.trim().lowercase()) ?: (Store.findNote(ctx, target) != null)
                     label to listOf(Tap(if (exists) C.ACCENT else C.TEXT2, true) { a.openNote(target) })
                 }
             },
-            Rule(Regex("\\[([^\\]]+)\\]\\(([^)\\s]+)\\)")) { m ->
+            Rule(RX13) { m ->
                 m.groupValues[1] to listOf(Tap(C.ACCENT, true) { a.openUrl(m.groupValues[2]) })
             },
-            Rule(Regex("\\*\\*([^*]+)\\*\\*|__([^_]+)__")) { m ->
+            Rule(RX14) { m ->
                 m.groupValues[1].ifEmpty { m.groupValues[2] } to listOf(TypefaceSpan(F.bold(ctx)))
             },
-            Rule(Regex("(?<![*\\w])\\*([^*\\n]+)\\*(?!\\*)|(?<![_\\w])_([^_\\n]+)_(?![_\\w])")) { m ->
+            Rule(RX15) { m ->
                 m.groupValues[1].ifEmpty { m.groupValues[2] } to listOf(StyleSpan(Typeface.ITALIC))
             },
-            Rule(Regex("~~([^~]+)~~")) { m -> m.groupValues[1] to listOf(StrikethroughSpan()) },
-            Rule(Regex("==([^=]+)==")) { m -> m.groupValues[1] to listOf(BackgroundColorSpan(C.ACCENT_SOFT)) },
+            Rule(RX16) { m -> m.groupValues[1] to listOf(StrikethroughSpan()) },
+            Rule(RX17) { m -> m.groupValues[1] to listOf(BackgroundColorSpan(C.ACCENT_SOFT)) },
             Rule(TAG) { m ->
                 val tag = m.groupValues[1]
                 "#$tag" to listOf(Tap(C.ACCENT) { a.openTag(tag.lowercase(Locale.ROOT)) }, BackgroundColorSpan(C.ACCENT_SOFT), RelativeSizeSpan(0.92f))
@@ -410,13 +444,13 @@ object Markdown {
                     span(a, a + outer) { fg = faint }
                     span(b - outer, b) { fg = faint }
                 }
-                marks(Regex("\\*\\*[^*]+\\*\\*|__[^_]+__"), 2) { bold = true }
-                marks(Regex("(?<![*\\w])\\*[^*\\n]+\\*(?!\\*)|(?<![_\\w])_[^_\\n]+_(?![_\\w])"), 1) { italic = true }
-                marks(Regex("~~[^~]+~~"), 2) { strike = true }
-                marks(Regex("==[^=]+=="), 2) { bg = C.ACCENT_SOFT }
-                marks(Regex("`[^`]+`"), 1) { mono = F.mono(ctx); fg = C.ACCENT }
-                if (!EMBED_LINE.matches(line)) marks(Regex("\\[\\[[^\\]]+\\]\\]"), 2) { fg = C.ACCENT }
-                Regex("\\[[^\\]]+\\]\\([^)\\s]+\\)").findAll(line).forEach { m -> span(lineStart + m.range.first, lineStart + m.range.last + 1) { fg = C.ACCENT } }
+                marks(RX18, 2) { bold = true }
+                marks(RX19, 1) { italic = true }
+                marks(RX20, 2) { strike = true }
+                marks(RX21, 2) { bg = C.ACCENT_SOFT }
+                marks(RX22, 1) { mono = F.mono(ctx); fg = C.ACCENT }
+                if (!EMBED_LINE.matches(line)) marks(RX23, 2) { fg = C.ACCENT }
+                RX24.findAll(line).forEach { m -> span(lineStart + m.range.first, lineStart + m.range.last + 1) { fg = C.ACCENT } }
                 if (!HEADING.matches(line)) TAG.findAll(line).forEach { m -> span(lineStart + m.range.first, lineStart + m.range.last + 1) { fg = C.ACCENT; bg = C.ACCENT_SOFT } }
             }
             lineStart = end + 1

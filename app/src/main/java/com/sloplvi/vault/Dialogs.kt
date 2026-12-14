@@ -173,7 +173,7 @@ fun Activity.changeCode(onDone: () -> Unit) {
             return@prompt
         }
         Store.setCode(this, code)
-        toast("New code saved: $code")
+        toast("New code saved")   // never shown on screen: other apps can read on-screen messages
         onDone()
     }
 }

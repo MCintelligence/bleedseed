@@ -113,18 +113,22 @@
   /* ---------- bar colours follow whatever screen is showing ---------- */
   const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   const shown = sel => { const e = document.querySelector(sel); return e && !e.hidden; };
-  function syncBars() {
+  // Runs at most once per frame, and only calls into the app when the colour or home state actually changed
+  // (it used to run for every change to the page while editing).
+  function syncBarsNow() {
+    barFrame = 0;
     const top = (shown('#home') || shown('#settings') || document.getElementById('legalPage')) ? css('--hbg') : css('--mat');
-    try { A.bars(top, top); } catch (e) {}
+    if (top !== lastTop) { lastTop = top; try { A.bars(top, top); } catch (e) {} }
     // the home screen's tab bar shows (and tabs can swipe) only while the editor's own home is up
     const atHome = shown('#home') && !shown('#settings') && !shown('#overlay') && !document.getElementById('legalPage');
     if (atHome !== lastHome) { lastHome = atHome; try { A.homeState(atHome); } catch (e) {} }
   }
-  let lastHome = null;
+  function syncBars() { if (!barFrame) barFrame = requestAnimationFrame(syncBarsNow); }
+  let lastHome = null, lastTop = null, barFrame = 0;
   new MutationObserver(syncBars).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['hidden'], childList: true });
   new MutationObserver(syncBars).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncBars);
-  syncBars();
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { lastTop = null; syncBars(); });
+  syncBarsNow();
 
   /* ---------- home: "Continue editing" only when there's real work ---------- */
   const origShowHome = showHome;
@@ -164,7 +168,7 @@
 
   /* ---------- opened from a photo: Edit, or Make sticker ---------- */
   async function openFromVault() {
-    if (!SRC) return;
+    if (!SRC || !SRC.startsWith('/vault/photos/')) return;   // only ever a vault photo served by the app
     let blob;
     try { blob = await (await fetch(SRC)).blob(); } catch (e) { toast('That photo could not be opened'); A.close(); return; }
     const small = navigator.deviceMemory && navigator.deviceMemory <= 4;
@@ -179,6 +183,7 @@
           clearInterval(watch);
           if (!stickerMade) A.close();
         }, 250);
+        window.addEventListener('pagehide', () => clearInterval(watch), { once: true });
       }
     } catch (err) { console.error(err); toast('That file could not be opened as an image'); A.close(); }
   }

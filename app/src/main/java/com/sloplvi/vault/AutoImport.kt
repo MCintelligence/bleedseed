@@ -48,6 +48,7 @@ object AutoImport {
     }
 
     /** Imports every settled file from the folder into vault [s], deleting each original. Returns the count. */
+    @Synchronized   // two scans at once could import a file twice, or delete an original another scan is still reading
     fun run(ctx: Context, s: Space): Int {
         if (Store.folderPublic(ctx, s)) return 0          // public folder: leave everything where it is
         val treeStr = Store.importTree(ctx, s) ?: return 0
