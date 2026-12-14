@@ -130,13 +130,13 @@ class UnlockActivity : VaultBase() {
             val left = Lockout.remainingMs(this)
             hint.text = if (busy) "Checking…" else if (left > 0) Lockout.waitText(left) else " "
         }
-        dots.removeAllViews()
+        // keep the dot views and just recolour them; add or remove only when the count changes
         val n = entered.length
-        for (i in 0 until maxOf(n, 4)) {
-            dots.addView(View(this).apply {
-                background = rounded(if (i < n) C.ACCENT else C.LINE, dp(6).toFloat())
-            }, LinearLayout.LayoutParams(dp(12), dp(12)).apply { setMargins(dp(6), 0, dp(6), 0) })
-        }
+        val want = maxOf(n, 4)
+        while (dots.childCount > want) dots.removeViewAt(dots.childCount - 1)
+        while (dots.childCount < want) dots.addView(View(this).apply { background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(6).toFloat() } },
+            LinearLayout.LayoutParams(dp(12), dp(12)).apply { setMargins(dp(6), 0, dp(6), 0) })
+        for (i in 0 until want) (dots.getChildAt(i).background as android.graphics.drawable.GradientDrawable).setColor(if (i < n) C.ACCENT else C.LINE)
     }
 }
 

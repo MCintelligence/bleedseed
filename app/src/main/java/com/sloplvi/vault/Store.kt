@@ -500,9 +500,15 @@ object Store {
         return NoteFile(target)
     }
 
-    fun backlinks(ctx: Context, title: String): List<NoteFile> {
+    /** Notes that link to [title], each with the line that mentions it. One decrypt per note; call off the main thread. */
+    fun backlinks(ctx: Context, title: String): List<Pair<NoteFile, String>> {
         val pattern = Regex("(?<!!)\\[\\[" + Regex.escape(title) + "(\\|[^\\]]*)?\\]\\]", RegexOption.IGNORE_CASE)
-        return listNotes(ctx).filter { !it.title.equals(title, ignoreCase = true) && pattern.containsMatchIn(it.read()) }
+        return listNotes(ctx).mapNotNull { n ->
+            if (n.title.equals(title, ignoreCase = true)) return@mapNotNull null
+            val text = n.read()
+            if (!pattern.containsMatchIn(text)) null
+            else n to (text.lines().firstOrNull { it.contains("[[" + title, ignoreCase = true) } ?: "")
+        }
     }
 
     // ---------- files in the Notes vault ----------

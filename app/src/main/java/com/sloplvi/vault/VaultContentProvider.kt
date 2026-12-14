@@ -64,7 +64,7 @@ class VaultContentProvider : ContentProvider() {
         val pipe = ParcelFileDescriptor.createReliablePipe()
         streams.execute {
             try {
-                FileOutputStream(pipe[1].fileDescriptor).use { out -> Crypto.decryptStream(f).use { it.copyTo(out) } }
+                FileOutputStream(pipe[1].fileDescriptor).use { out -> Crypto.decryptStream(f).use { it.copyTo(out, 64 * 1024) } }
                 runCatching { pipe[1].close() }
             } catch (t: Throwable) {
                 runCatching { pipe[1].closeWithError("could not decrypt") }   // the reader sees an error, not a silently short file

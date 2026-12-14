@@ -45,6 +45,10 @@ class NoteActivity : VaultBase(), MdActions {
     private lateinit var suggestScroll: HorizontalScrollView
     private val main = Handler(Looper.getMainLooper())
     private val autosave = Runnable { saveBody() }
+    /** Saves run here, one at a time and in order, so encrypting and syncing to storage never stalls typing. */
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
+    /** Waits for queued saves to reach storage. Before anything that reads the file back, renames or leaves. */
+    private fun flush() { runCatching { io.submit {}.get() } }
     private val restyle = Runnable { Markdown.styleLive(this, bodyEdit.text) }
     private var selfEdit = false
     private var titles: List<String> = emptyList()
@@ -197,13 +201,15 @@ class NoteActivity : VaultBase(), MdActions {
         super.onPause()
         main.removeCallbacks(restyle)
         if (editing) { main.removeCallbacks(autosave); saveBody(); applyTitle() }
+        flush()
     }
 
-    override fun onDestroy() { main.removeCallbacks(restyle); main.removeCallbacks(autosave); super.onDestroy() }
+    override fun onDestroy() { main.removeCallbacks(restyle); main.removeCallbacks(autosave); flush(); io.shutdown(); super.onDestroy() }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (editing) { saveBody(); applyTitle() }
+        flush()
         if (isNew && !unreadable && note.file.exists() && body().isBlank() && !unreadable && note.title.startsWith("Untitled")) note.file.delete()
         @Suppress("DEPRECATION") super.onBackPressed()
     }
@@ -215,7 +221,7 @@ class NoteActivity : VaultBase(), MdActions {
 
     private fun setEditing(on: Boolean) {
         if (on && unreadable) { toast("This note couldn't be decrypted, so it can't be edited"); return }
-        if (editing && !on) { saveBody(); applyTitle() }
+        if (editing && !on) { saveBody(); applyTitle(); flush() }
         editing = on
         readScroll.visibility = if (on) View.GONE else View.VISIBLE
         editPane.visibility = if (on) View.VISIBLE else View.GONE
@@ -244,19 +250,28 @@ class NoteActivity : VaultBase(), MdActions {
         val t = bodyEdit.text.toString()
         val saved = lastSaved ?: body()
         if (unreadable) return                           // never overwrite a note we couldn't read
-        if (t != saved) { note.write(t); lastSaved = t }
+        if (t == saved) return
+        lastSaved = t
+        val target = note
+        io.execute {
+            runCatching { target.write(t) }.onFailure {
+                runOnUiThread { lastSaved = null; toast("Couldn't save the note. Keep this screen open and try again.") }
+            }
+        }
     }
 
     private fun applyTitle() {
         val wanted = titleEdit.text.toString()
         val safe = Store.safeTitle(wanted)
         if (safe.isEmpty() || safe == note.title) return
+        flush()                                    // a queued save must land before the file is renamed
         val renamed = Store.renameNote(this, note, wanted)
         if (renamed != null) { note = renamed; isNew = false }
         else toast("A note called \"$safe\" already exists")
     }
 
     private fun renameDialog() = prompt("Rename note", note.title) { name ->
+        flush()
         val renamed = Store.renameNote(this, note, name)
         if (renamed == null) toast("A note with that name already exists") else { note = renamed; renderRead() }
     }
@@ -282,13 +297,23 @@ class NoteActivity : VaultBase(), MdActions {
         } else Markdown.render(this, src, body, this)
         readCol.addView(body)
 
-        val links = Store.backlinks(this, note.title)
+        // Other notes that link here: found in the background (it decrypts every note), added when ready.
+        val title = note.title
+        val gen = ++renderGen
+        Thread {
+            val links = runCatching { Store.backlinks(this, title) }.getOrDefault(emptyList())
+            runOnUiThread { if (gen == renderGen && !isFinishing && !isDestroyed && !editing) showBacklinks(title, links) }
+        }.start()
+    }
+
+    private var renderGen = 0
+
+    private fun showBacklinks(title: String, links: List<Pair<NoteFile, String>>) {
         if (links.isEmpty()) return
         readCol.addView(View(this).apply { setBackgroundColor(C.LINE) },
             LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(28); bottomMargin = dp(14) })
         readCol.addView(monoLabel("${links.size} linked mention${if (links.size == 1) "" else "s"}").apply { setPadding(0, 0, 0, dp(10)) })
-        for (n in links) {
-            val line = n.read().lines().firstOrNull { it.contains("[[" + note.title, ignoreCase = true) } ?: ""
+        for ((n, line) in links) {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -305,6 +330,7 @@ class NoteActivity : VaultBase(), MdActions {
 
     override fun openNote(title: String) {
         if (editing) saveBody()
+        flush()
         val existing = Store.findNote(this, title)
         val target = existing ?: Store.createNote(this, title)
         startActivity(Intent(this, NoteActivity::class.java).putExtra(EXTRA_TITLE, target.title).putExtra(EXTRA_EDIT, existing == null))
@@ -327,6 +353,7 @@ class NoteActivity : VaultBase(), MdActions {
     override fun openDoc(doc: DocFile) = com.sloplvi.vault.openDoc(this, doc)
 
     override fun toggleTask(line: Int, done: Boolean) {
+        flush()
         val cur = body()
         if (unreadable) return
         val lines = cur.lines().toMutableList()
