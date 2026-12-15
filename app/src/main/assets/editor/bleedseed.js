@@ -75,7 +75,7 @@
       const saved = GAL.items[0] && GAL.items[0] !== before && GAL.items[0].kind === 'sticker';
       if (saved) buzz(14);
       if (MODE === 'sticker') {
-        if (saved) { toast('Sticker saved to Brain'); setTimeout(() => A.close(), 450); }
+        if (saved) { toast('Sticker saved to Photo'); setTimeout(() => A.close(), 450); }
         else toast('The sticker could not be saved. Please tell the developer.');   // stay open: it's still on the canvas
       }
     }

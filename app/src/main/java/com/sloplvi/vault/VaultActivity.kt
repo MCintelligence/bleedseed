@@ -30,7 +30,7 @@ class VaultActivity : VaultBase(), EditorHost {
         private const val REQ_OVERLAY = 42
         const val EXTRA_TAB = "tab"
         private val TABS = listOf(
-            Triple("Brain", R.drawable.ic_wand, 0),
+            Triple("Photo", R.drawable.ic_wand, 0),
             Triple("Media", R.drawable.ic_photos, 1),
             Triple("Story", R.drawable.ic_notes, 2),
         )
